@@ -542,7 +542,7 @@ jobs:
       # softening it — it just never ran here, because that workflow skips this
       # repo.
       - name: Upload SARIF results
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         if: always() && hashFiles('trivy-results.sarif') != ''
         with:
           sarif_file: trivy-results.sarif
@@ -874,7 +874,7 @@ jobs:
 
       # Pin cosign — an unpinned installer floats and silently flipped v2->v3.
       - name: Sign image with Cosign
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: ${{ inputs.cosign_version }}
       # Digest through env for the same reason IMAGE already is: it is data.
@@ -970,7 +970,7 @@ jobs:
 
       # Pinned to v3.0.6 to match the app image sign step above.
       - name: Sign migration image with Cosign
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: ${{ inputs.cosign_version }}
       - env:
@@ -1101,7 +1101,7 @@ jobs:
       # Category must be unique per target or each upload overwrites the other's
       # findings in the Security tab.
       - name: Upload SARIF results
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         if: always() && hashFiles('trivy-results.sarif') != ''
         with:
           sarif_file: trivy-results.sarif
@@ -1109,7 +1109,7 @@ jobs:
 
       - name: Install cosign
         if: always() && hashFiles('trivy-report.json') != ''
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: ${{ inputs.cosign_version }}
 

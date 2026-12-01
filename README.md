@@ -360,10 +360,11 @@ that already exist (`changesets/action` no longer creates them). Fix the cause
 "unpublished" from "unauthorised", so an unreadable package is only published
 on the commit that tagged it, and a version npm already has is treated as done.
 
-The run fails rather than going green with nothing to deploy: a tag created by
-the run that is not on `origin` fails it before anything publishes, and with
-`app-release-package` set, a release commit that bumped the app but did not tag
-it fails the Release step. A push that released nothing logs a notice.
+The run fails rather than going green with nothing to deploy: a tag it created
+that is not on `origin`, a version bumped by this commit whose tag is not on it
+(public packages and the `app-release-package`), or an `app-release-package`
+that names no workspace package all fail it before anything publishes. A push
+that released nothing logs a notice.
 
 ```yaml
 # .github/workflows/release.yml  (in the package repo)

@@ -193,6 +193,7 @@ jobs:
         env:
           # Read-only token, same as the install step. Publishing stays on OIDC.
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          APP_PACKAGE: ${{ inputs.app-release-package }}
         run: |
           set -euo pipefail
           # One row per workspace package:
@@ -205,6 +206,8 @@ jobs:
           pnpm list -r --depth -1 --json > "$RUNNER_TEMP/release-pkgs.json"
           total="$(jq 'length' "$RUNNER_TEMP/release-pkgs.json")"
           count=0
+          app_found=false
+          untagged=""
 
           while IFS=$'\t' read -r name dir; do
             [ -n "$name" ] || continue
@@ -227,6 +230,10 @@ jobs:
             if [ "$(git rev-parse -q --verify "refs/tags/${tag}^{commit}" || true)" = "$GITHUB_SHA" ]; then
               here=true
             fi
+            # prev != version: this commit released it.
+            prev="$(git show "${GITHUB_SHA}^:${rel:+$rel/}package.json" 2>/dev/null \
+              | jq -r '.version // empty')" || prev=""
+            [ "$name" != "$APP_PACKAGE" ] || app_found=true
 
             action=none
             if [ "$(jq -r '.private // false' "$dir/package.json")" = "true" ]; then
@@ -246,6 +253,13 @@ jobs:
               state=unreadable
               [ "$here" = true ] && action=publish
             fi
+            # A released version must be tagged here, or nothing deploys it
+            # (the app) or an unreadable package never publishes. Private
+            # non-app packages may be untagged (privatePackages.tag: false).
+            if [ "$prev" != "$version" ] && [ "$here" = false ] \
+              && { [ "$state" != private ] || [ "$name" = "$APP_PACKAGE" ]; }; then
+              untagged="${untagged} ${tag}"
+            fi
 
             if [ "$action" = publish ]; then
               tree="$(jq -r '.version // empty' "$dir/package.json")"
@@ -262,6 +276,14 @@ jobs:
               "$name" "$version" "$dir" "$tag" "$here" "$state" "$action" >> "$plan"
           done < <(jq -r '.[] | [.name, .path] | @tsv' "$RUNNER_TEMP/release-pkgs.json")
 
+          if [ -n "$APP_PACKAGE" ] && [ "$app_found" = false ]; then
+            echo "::error title=Unknown app package::app-release-package '${APP_PACKAGE}' is not a workspace package with a version committed at ${GITHUB_SHA}, so no Release or deploy can be cut. Fix the input."
+            exit 1
+          fi
+          if [ -n "$untagged" ]; then
+            echo "::error title=Release not tagged::This commit releases versions whose tag is not on it:${untagged}. Nothing publishes or deploys until it is. A tag left on another commit blocks \`changeset tag\`: check \`git ls-remote --tags origin <tag>\`, fix it, and re-run."
+            exit 1
+          fi
           echo "publish-count=${count}" >> "$GITHUB_OUTPUT"
           echo "${count} package(s) to publish."
 
@@ -284,25 +306,16 @@ jobs:
             pnpm --filter './packages/**' run --if-present smoke
           fi
 
-      # Node 22 ships npm 10.x; npm 11.5.1+ gates Trusted Publishing OIDC.
-      # Only the publish needs it, so a run with no public package to publish
-      # (every version-PR run, every all-private repo) skips the download.
-      # zizmor: ignore[adhoc-packages]
-      # Required, not convenience: the comment above is the whole reason. Node
-      # 22 ships npm 10.x and Trusted Publishing OIDC needs 11.5.1+, so the
-      # alternative to this ad-hoc upgrade is publishing with a long-lived
-      # token - which is what the use-trusted-publishing audit asks us to
-      # avoid. Pinned to @latest deliberately: a pinned npm would go stale
-      # against npm's own OIDC gate.
-      - name: Upgrade npm to OIDC-capable version
-        if: steps.plan.outputs.publish-count != '0' && steps.plan.outputs.publish-count != ''
-        run: npm install -g npm@latest
-
       - name: Publish changed packages to npm (OIDC)
         id: publish
         if: steps.plan.outputs.publish-count != '0' && steps.plan.outputs.publish-count != ''
-        run: |
+        # npm 11.5.1+ gates Trusted Publishing OIDC and Node 22 ships npm 10, so
+        # upgrade here, only when something publishes. @latest on purpose: a
+        # pinned npm would go stale against npm's own OIDC gate, and the
+        # alternative is a long-lived publish token.
+        run: | # zizmor: ignore[adhoc-packages]
           set -euo pipefail
+          npm install -g npm@latest
           # One failure must not strand the rest: publish every candidate,
           # then fail the step naming the ones that did not land.
           done_file="$RUNNER_TEMP/release-published.txt"
@@ -350,23 +363,20 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           APP_PACKAGE: ${{ inputs.app-release-package }}
           PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
-          PUBLISHED: ${{ steps.changesets.outputs.published }}
         run: |
           set -euo pipefail
           done_file="$RUNNER_TEMP/release-published.txt"
           [ -f "$done_file" ] || : > "$done_file"
           failed=""
-          app_found=false
           while IFS=$'\t' read -r name version dir tag here state _action; do
-            if [ -n "$APP_PACKAGE" ]; then
-              # App repos: one Release, for the app.
-              [ "$name" = "$APP_PACKAGE" ] || continue
-              app_found=true
-              app_version="$version" app_dir="$dir" app_tag="$tag" app_here="$here"
-            fi
+            # App repos: one Release, for the app.
+            [ -z "$APP_PACKAGE" ] || [ "$name" = "$APP_PACKAGE" ] || continue
             # Only the commit that tagged a version releases it; a later push
             # must not cut Releases for older versions.
-            [ "$here" = true ] || continue
+            if [ "$here" != true ]; then
+              [ -z "$APP_PACKAGE" ] || echo "::notice title=No app release::${tag} is not on this commit, so nothing is released or deployed."
+              continue
+            fi
             if [ -n "$APP_PACKAGE" ]; then
               # It fires the deploy and the announcement, so hold it until
               # every publish has landed.
@@ -414,32 +424,8 @@ jobs:
             fi
           done < "$RUNNER_TEMP/release-plan.tsv"
 
-          # The app Release is the deploy trigger, so its absence must be loud.
-          app_error=""
-          if [ -n "$APP_PACKAGE" ] && [ "$app_found" = false ]; then
-            app_error="app-release-package '${APP_PACKAGE}' is not a workspace package with a version committed at ${GITHUB_SHA}, so no Release and no deploy can ever be cut. Fix the input."
-          elif [ -n "$APP_PACKAGE" ] && [ "$app_here" = false ]; then
-            # A release that bumped only a library (coreyalan's v1-sdk@0.2.4)
-            # leaves the app untagged by design; one that bumped the app must
-            # have tagged it here.
-            rel="${app_dir#"$GITHUB_WORKSPACE"}"
-            rel="${rel#/}"
-            prev="$(git show "${GITHUB_SHA}^:${rel:+$rel/}package.json" 2>/dev/null \
-              | jq -r '.version // empty')" || prev=""
-            if [ "$PUBLISHED" = true ] && [ "$prev" != "$app_version" ]; then
-              app_error="This commit released ${APP_PACKAGE}@${app_version} but ${app_tag} does not point at ${GITHUB_SHA}, so no Release was cut and nothing deploys. Check the tag (git ls-remote --tags origin ${app_tag}) and re-run the job."
-            else
-              echo "::notice title=No app release::${APP_PACKAGE}@${app_version} was not released by this commit (${app_tag} is not here), so no Release is cut."
-            fi
-          fi
-
           if [ -n "$failed" ]; then
             echo "::error title=GitHub Release failed::Could not create:${failed}. Re-run the job; existing Releases are skipped."
-          fi
-          if [ -n "$app_error" ]; then
-            echo "::error title=App not released::${app_error}"
-          fi
-          if [ -n "$failed" ] || [ -n "$app_error" ]; then
             exit 1
           fi
 

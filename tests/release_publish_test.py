@@ -3,7 +3,8 @@
 The steps are executed against a throwaway git workspace with stub `pnpm`,
 `npm` and `gh` binaries that model the registry and GitHub Releases. The cases
 replay the 2026-11-02 platform release, where a publish that failed partway
-needed tags and Releases deleted by hand before a re-run could finish it.
+needed tags and Releases deleted by hand before a re-run could finish it, and
+runs that went green without pushing a tag or cutting the app Release.
 """
 
 import copy
@@ -48,6 +49,8 @@ if a[:1] == ["list"]:
 elif a[:1] == ["pack"]:
     m = json.load(open("package.json"))
     open(a[a.index("--out") + 1], "w").write(m["name"] + "\n" + m["version"] + "\n")
+else:
+    sys.exit(f"unmodelled pnpm {a}")
 '''
 
 NPM = r'''#!/usr/bin/env python3
@@ -57,7 +60,9 @@ reg_path = os.path.join(state, "registry.json")
 reg = json.load(open(reg_path))
 cfg = json.load(open(os.path.join(state, "config.json")))
 a = sys.argv[1:]
-if a[0] == "view":
+if a == ["install", "-g", "npm@latest"]:
+    pass
+elif a[0] == "view":
     spec, field = a[1], a[2]
     name, _, ver = spec[1:].partition("@")
     name = spec[0] + name
@@ -82,6 +87,22 @@ elif a[0] == "publish":
         sys.exit(1)
     reg.setdefault(name, []).append(ver)
     json.dump(reg, open(reg_path, "w"))
+    # An explicit --access re-sets the visibility of an existing package.
+    vis_path = os.path.join(state, "visibility.json")
+    vis = json.load(open(vis_path))
+    vis[name] = a[a.index("--access") + 1]
+    json.dump(vis, open(vis_path, "w"))
+else:
+    sys.exit(f"unmodelled npm {a}")
+'''
+
+CURL = r'''#!/usr/bin/env python3
+import json, os, sys, urllib.parse
+state = os.environ["STUB_STATE"]
+reg = json.load(open(os.path.join(state, "registry.json")))
+vis = json.load(open(os.path.join(state, "visibility.json")))
+name = urllib.parse.unquote(sys.argv[-1].rsplit("/", 1)[1])
+print("200" if name in reg and vis.get(name) == "public" else "404", end="")
 '''
 
 GH = r'''#!/usr/bin/env python3
@@ -96,7 +117,8 @@ if a[1] == "view":
     sys.exit(0 if tag in rels else 1)
 if a[1] == "create":
     assert "--verify-tag" in a, "a Release must never create its tag"
-    if subprocess.run(["git", "rev-parse", "-q", "--verify", "refs/tags/" + tag],
+    # Like GitHub, the tag must be on the remote.
+    if subprocess.run(["git", "ls-remote", "--exit-code", "origin", "refs/tags/" + tag],
                       capture_output=True).returncode:
         sys.exit("tag not found")
     if tag in rels:
@@ -109,7 +131,7 @@ if a[1] == "create":
 class Harness:
     """A workspace, its registry and its Releases, persisted across runs."""
 
-    def __init__(self, d, packages, registry, releases=(), unreadable=(), app=""):
+    def __init__(self, d, packages, registry, releases=(), unreadable=(), app="", public=()):
         self.d = d
         self.ws = os.path.join(d, "ws")
         self.state = os.path.join(d, "state")
@@ -117,7 +139,7 @@ class Harness:
         self.app = app
         for p in (self.ws, self.state, self.bin):
             os.makedirs(p)
-        for name, body in (("pnpm", PNPM), ("npm", NPM), ("gh", GH)):
+        for name, body in (("pnpm", PNPM), ("npm", NPM), ("gh", GH), ("curl", CURL)):
             path = os.path.join(self.bin, name)
             with open(path, "w") as f:
                 f.write(body)
@@ -141,6 +163,7 @@ class Harness:
         self.git("remote", "add", "origin", origin)
         self.write("registry.json", registry)
         self.write("releases.json", list(releases))
+        self.write("visibility.json", {n: "public" for n in public})
         self.configure(unreadable=list(unreadable), fail_publish=[])
 
     def git(self, *args):
@@ -216,22 +239,21 @@ class Harness:
             outputs = dict(l.split("=", 1) for l in f.read().splitlines() if "=" in l)
         return p.returncode, p.stdout + p.stderr, outputs
 
-    def run(self, published=False):
+    def run(self, published=False, build_fails=False):
         """One attempt of the publish-mode tail, honouring each step's `if:`.
 
-        published = the changesets action's `published` output: true only on
-        the run whose `changeset tag` created new tags.
+        published = the changesets action's `published` output: true when
+        `changeset tag` created tags in this checkout.
         """
         self.runner_temp = tempfile.mkdtemp(dir=self.d)
-        r = {"log": "", "plan": None, "tags": 0}
-        if published:
-            r["tags"], log, _ = self.step(TAGS_REMOTE)
-            r["log"] += log
+        r = {"log": "", "plan": None}
+        r["tags"], log, _ = self.step(TAGS_REMOTE, {"PUBLISHED": str(published).lower()})
+        r["log"] += log
         if r["tags"] == 0:
             r["plan"], log, outputs = self.step(PLAN, {"APP_PACKAGE": self.app})
             r["log"] += log
         publish = "skipped"
-        if r["plan"] == 0 and outputs.get("publish-count", "0") != "0":
+        if r["plan"] == 0 and outputs.get("publish-count", "0") != "0" and not build_fails:
             rc2, log, _ = self.step(PUBLISH)
             r["log"] += log
             publish = "success" if rc2 == 0 else "failure"
@@ -239,21 +261,25 @@ class Harness:
         if r["plan"] == 0:
             rc3, log, _ = self.step(RELEASES, {"APP_PACKAGE": self.app,
                                                "PUBLISH_OUTCOME": publish,
+                                               "PUBLISH_COUNT": outputs.get("publish-count", ""),
                                                "GH_TOKEN": "x"})
             r["log"] += log
             r["releases"] = rc3
         rc4, log, _ = self.step(PARITY, {"NODE_AUTH_TOKEN": ""})
         r["log"] += log
         r["parity"] = rc4
-        r["ok"] = r["plan"] == 0 and publish != "failure" and r.get("releases") == 0 and rc4 == 0
+        r["ok"] = (r["plan"] == 0 and publish != "failure" and not build_fails
+                   and r.get("releases") == 0 and rc4 == 0)
         r["published"] = self.publishes()
         return r
 
 
-def pkg(name, version, private=False):
+def pkg(name, version, private=False, access=None):
     m = {"name": name, "version": version}
     if private:
         m["private"] = True
+    if access:
+        m["publishConfig"] = {"access": access}
     return m
 
 
@@ -395,6 +421,21 @@ class AppRelease(HarnessCase):
         self.assertTrue(r["ok"], r["log"])
         self.assertEqual(h.read("releases.json"), ["v1.2.0"])
 
+    def test_single_package_bump_needs_its_v_tag(self):
+        h = Harness(self._d.name, packages={".": pkg("app", "1.2.0", private=True)},
+                    registry={}, releases=["v1.2.0"], app="app")
+        h.tag("v1.2.0")
+        h.bump({".": "1.3.0"})
+        r = h.run()
+        self.assertNotEqual(r["plan"], 0)
+        self.assertIn("Release not tagged::This commit releases versions whose tag is not on it: v1.3.0",
+                      r["log"])
+
+        h.tag("v1.3.0")
+        again = h.run(published=True)
+        self.assertTrue(again["ok"], again["log"])
+        self.assertEqual(h.read("releases.json"), ["v1.2.0", "v1.3.0"])
+
     def test_all_private_parity_says_skipped_not_verified(self):
         h = Harness(self._d.name, packages={".": pkg("app", "1.2.0", private=True)},
                     registry={}, app="app")
@@ -437,6 +478,7 @@ class AppReleaseIsNeverSilentlySkipped(HarnessCase):
         r = h.run(published=True)
         self.assertTrue(r["ok"], r["log"])
         self.assertIn("::notice title=No app release::app@0.4.0", r["log"])
+        self.assertNotIn("No app release::@s/sdk", r["log"])
         self.assertEqual(r["published"], ["@s/sdk@0.4.0"])
 
     def test_ordinary_push_logs_a_notice_and_passes(self):
@@ -456,20 +498,74 @@ class AppReleaseIsNeverSilentlySkipped(HarnessCase):
     def test_untagged_private_library_is_allowed(self):
         # pos-platform: privatePackages.tag false.
         pkgs = dict(APP_PKGS, **{"packages/ui": pkg("@s/ui", "0.1.0", private=True)})
-        h = super().harness(packages=pkgs, registry={"@s/sdk": ["0.3.0"]}, app="app")
+        h = super().harness(packages=pkgs, registry={"@s/sdk": ["0.3.0"]},
+                            releases=["app@0.4.0"], app="app")
         h.tag("app@0.4.0", "@s/sdk@0.3.0")
-        r = h.run(published=True)
+        h.bump({"packages/ui": "0.2.0"})
+        r = h.run()
         self.assertTrue(r["ok"], r["log"])
+
+    def test_app_version_stranded_on_an_earlier_commit_keeps_failing(self):
+        h = self.harness()
+        h.bump({".": "0.5.0"})
+        h.tag("app@0.5.0")
+        h.configure(fail_publish=["@s/sdk"])  # irrelevant: nothing to publish
+        h.advance()  # the release run was never finished; a later push
+        r = h.run()
+        self.assertFalse(r["ok"])
+        self.assertIn("App version never released::app is at 0.5.0", r["log"])
+
+    def test_failed_build_holds_the_app_release(self):
+        h = self.harness()
+        h.bump({".": "0.5.0", "packages/sdk": "0.4.0"})
+        h.tag("app@0.5.0", "@s/sdk@0.4.0")
+        r = h.run(published=True, build_fails=True)
+        self.assertIn("Holding the app@0.5.0 Release", r["log"])
+        self.assertEqual(h.read("releases.json"), ["app@0.4.0"])
 
 
 class UntaggedPublicRelease(HarnessCase):
+    def harness(self, **kw):
+        kw.setdefault("registry", {A: ["1.1.0"], B: ["0.2.1"], C: ["2.0.0"]})
+        h = super().harness(**kw)
+        h.tag(*TAGS)
+        return h
+
     def test_bumped_public_package_without_its_tag_fails(self):
         h = self.harness()
-        h.tag(*TAGS[:2])
+        h.bump({"packages/charlie": "2.1.0"})
         r = h.run()
         self.assertNotEqual(r["plan"], 0)
-        self.assertIn(f"Release not tagged::This commit releases versions whose tag is not on it: {TAGS[2]}", r["log"])
+        self.assertIn("Release not tagged::This commit releases versions whose tag is not on it: "
+                      f"{C}@2.1.0", r["log"])
         self.assertEqual(r["published"], [])
+
+    def test_unreadable_package_bumped_without_its_tag_fails_then_publishes_once_tagged(self):
+        h = self.harness(unreadable=[A, B, C])
+        h.bump({"packages/charlie": "2.1.0"})
+        r = h.run()
+        self.assertNotEqual(r["plan"], 0)
+        self.assertIn(f" {C}@2.1.0", r["log"])
+        self.assertEqual(r["published"], [])
+
+        h.tag(f"{C}@2.1.0")
+        again = h.run(published=True)
+        self.assertEqual(again["published"], [f"{C}@2.1.0"])
+
+    def test_moved_package_is_not_a_release(self):
+        h = self.harness()
+        h.git("mv", "packages/alpha", "packages/alpha2")
+        with open(os.path.join(h.ws, ".stub-pkgs.json"), "w") as f:
+            json.dump(["packages/alpha2", "packages/bravo", "packages/charlie"], f)
+        h.commit("-am", "move")
+        r = h.run()
+        self.assertTrue(r["ok"], r["log"])
+
+    def test_reverted_version_is_not_a_release(self):
+        h = self.harness(registry={A: ["1.0.0", "1.1.0"], B: ["0.2.1"], C: ["2.0.0"]})
+        h.bump({"packages/alpha": "1.0.0"})
+        r = h.run()
+        self.assertTrue(r["ok"], r["log"])
 
 
 class TagsMustReachTheRemote(HarnessCase):
@@ -490,10 +586,70 @@ class TagsMustReachTheRemote(HarnessCase):
         self.assertTrue(again["ok"], again["log"])
         self.assertEqual(sorted(again["published"]), sorted(TAGS))
 
+    def test_unpushed_tag_fails_even_when_published_is_misreported(self):
+        h = self.harness()
+        h.tag(*TAGS[:2])
+        h.tag(TAGS[2], push=False)
+        r = h.run(published=False)
+        self.assertNotEqual(r["tags"], 0)
+        self.assertEqual(r["published"], [])
+
+    def test_tag_origin_has_at_another_commit_fails(self):
+        h = self.harness()
+        h.tag(*TAGS)
+        old = h.sha
+        h.advance()
+        h.git("tag", "-f", "-a", TAGS[0], "-m", "x", h.sha)  # local only
+        r = h.run(published=True)
+        self.assertNotEqual(r["tags"], 0)
+        self.assertIn(f"MISSING  {TAGS[0]} (origin has it at {old})", r["log"])
+
+    def test_unreadable_origin_fails(self):
+        h = self.harness()
+        h.tag(*TAGS)
+        h.git("remote", "set-url", "origin", os.path.join(h.d, "missing.git"))
+        r = h.run(published=True)
+        self.assertNotEqual(r["tags"], 0)
+        self.assertIn("Cannot read origin", r["log"])
+
     def test_published_with_no_tag_here_fails(self):
         r = self.harness().run(published=True)
         self.assertNotEqual(r["tags"], 0)
         self.assertIn("no tag points at HEAD", r["log"])
+
+    def test_no_tags_and_nothing_published_passes(self):
+        h = self.harness()
+        h.tag(*TAGS)
+        h.advance()
+        self.assertEqual(h.run()["tags"], 0)
+
+
+SDK = "@s/capture-sdk"
+
+
+class PublishKeepsVisibility(HarnessCase):
+    def harness(self, **kw):
+        pkgs = {"packages/sdk": pkg(SDK, "1.1.0", access="public"),
+                "packages/alpha": pkg(A, "1.1.0")}
+        h = super().harness(packages=pkgs, registry={SDK: ["1.0.0"], A: ["1.0.0"]},
+                            public=[SDK], **kw)
+        h.tag(f"{SDK}@1.1.0", f"{A}@1.1.0")
+        return h
+
+    def test_public_package_stays_public_and_restricted_stays_restricted(self):
+        h = self.harness()
+        r = h.run(published=True)
+        self.assertTrue(r["ok"], r["log"])
+        self.assertEqual(h.read("visibility.json"), {SDK: "public", A: "restricted"})
+
+    def test_parity_fails_when_a_public_package_is_private(self):
+        h = self.harness()
+        h.write("visibility.json", {})  # e.g. flipped by an earlier `--access restricted`
+        h.write("registry.json", {SDK: ["1.0.0", "1.1.0"], A: ["1.0.0", "1.1.0"]})
+        r = h.run()
+        self.assertNotEqual(r["parity"], 0)
+        self.assertIn(f"Public package is private::publishConfig.access is public but npm "
+                      f"hides these from anonymous reads: {SDK}", r["log"])
 
 
 class WorkflowWiring(unittest.TestCase):
@@ -512,8 +668,8 @@ class WorkflowWiring(unittest.TestCase):
         self.assertIn("steps.plan.outcome == 'success'", STEPS[RELEASES]["if"])
         self.assertIn("!cancelled()", STEPS[PARITY]["if"])
 
-    def test_tag_check_runs_only_when_changesets_tagged(self):
-        self.assertEqual(STEPS[TAGS_REMOTE]["if"], "steps.changesets.outputs.published == 'true'")
+    def test_tag_check_runs_in_publish_mode(self):
+        self.assertEqual(STEPS[TAGS_REMOTE]["if"], "steps.changesets.outputs.has-changesets == 'false'")
 
     def test_npm_upgrade_only_when_something_publishes(self):
         self.assertNotIn("npm install -g", "".join(s.get("run", "") for s in STEPS.values()

@@ -9,8 +9,11 @@ name: Release
 #   2. That PR merged (no pending changesets) -> `changeset tag` writes any
 #      missing git tags, then every non-private package whose COMMITTED version
 #      is not on npm is `npm publish`ed over OIDC, and GitHub Releases are cut
-#      for what landed. All of it is driven by state, not by what this run
-#      created, so a run that fails partway is fixed by re-running it.
+#      for what landed (only the app's, with app-release-package). All of it
+#      is driven by state, not by what this run created, so a run that fails
+#      partway is fixed by re-running it. It fails before publishing if a tag
+#      on this commit is not on origin, or this commit bumps a version whose
+#      tag is elsewhere (fix that stray tag, then re-run).
 #
 # Why `changeset tag` + explicit `npm publish` (not `changeset publish`)?
 #   npm Trusted Publishing OIDC is documented for the npm CLI only; pnpm's OIDC
@@ -38,10 +41,11 @@ on:
         default: '24'
       app-release-package:
         description: >-
-          Optional workspace package name (e.g. a private deployable app). When
-          set and that package is in the published set, cut a GitHub Release
-          `<name>@<version>` from its CHANGELOG so `release: published`
-          downstream workflows fire. Empty = no app release.
+          Optional workspace package name (e.g. a private deployable app). Its
+          tag on the pushed commit cuts the only GitHub Release, once every
+          publish lands, so `release: published` workflows fire. Fails the run
+          if it names no workspace package, or its current version is left
+          with no Release. Empty = a Release per tagged package.
         type: string
         default: ''
     secrets:
@@ -112,17 +116,6 @@ jobs:
           cache: pnpm
           registry-url: 'https://registry.npmjs.org'
 
-      # Node 22 ships npm 10.x; npm 11.5.1+ gates Trusted Publishing OIDC.
-      # zizmor: ignore[adhoc-packages]
-      # Required, not convenience: the comment above is the whole reason. Node
-      # 22 ships npm 10.x and Trusted Publishing OIDC needs 11.5.1+, so the
-      # alternative to this ad-hoc upgrade is publishing with a long-lived
-      # token - which is what the use-trusted-publishing audit asks us to
-      # avoid. Pinned to @latest deliberately: a pinned npm would go stale
-      # against npm's own OIDC gate.
-      - name: Upgrade npm to OIDC-capable version
-        run: npm install -g npm@latest
-
       - name: Install dependencies
         # NODE_AUTH_TOKEN is scoped to this step only, so it authenticates the
         # install of restricted deps without leaking into the OIDC publish step
@@ -163,11 +156,52 @@ jobs:
           # a GITHUB_TOKEN env var that differs from it is a hard error.
           github-token: ${{ steps.app-token.outputs.token }}
 
+      # changesets/action v2.1.2 only warns when a tag push fails, so check
+      # every tag on this commit against origin before anything publishes. A
+      # re-run recovers: its fresh checkout lacks the tag, so `changeset tag`
+      # recreates it and the action pushes it again.
+      - name: Verify release tags reached the remote
+        if: steps.changesets.outputs.has-changesets == 'false'
+        env:
+          PUBLISHED: ${{ steps.changesets.outputs.published }}
+        run: |
+          set -euo pipefail
+          head="$(git rev-parse HEAD)"
+          mapfile -t tags < <(git tag --points-at HEAD)
+          if [ "${#tags[@]}" -eq 0 ]; then
+            if [ "$PUBLISHED" = true ]; then
+              echo "::error title=No release tag::Changesets reported a release but no tag points at HEAD."
+              exit 1
+            fi
+            exit 0
+          fi
+          if ! remote="$(git ls-remote --tags origin)"; then
+            echo "::error title=Cannot read origin::git ls-remote failed, so the tags on this commit could not be verified. Re-run the job."
+            exit 1
+          fi
+          missing=""
+          for tag in "${tags[@]}"; do
+            # The peeled (^{}) line for an annotated tag, else the plain one.
+            at="$(awk -v r="refs/tags/${tag}" '$2 == r "^{}" { p = $1 } $2 == r { l = $1 }
+              END { print (p != "" ? p : l) }' <<<"$remote")"
+            if [ "$at" = "$head" ]; then
+              echo "  ok       ${tag}"
+            else
+              echo "  MISSING  ${tag}${at:+ (origin has it at ${at})}"
+              missing="${missing} ${tag}"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error title=Tag not on the remote::Not on origin at ${head}:${missing}. Re-run the job: it recreates and pushes missing tags. A tag origin has at another commit must be fixed by hand first."
+            exit 1
+          fi
+
       # Everything from here to the parity check is driven by STATE (the
       # version committed at GITHUB_SHA, the registry, the tags, the existing
       # Releases), never by what this run happened to create. That is what
       # makes a failed release recoverable by "Re-run jobs": each step redoes
-      # only what is still missing.
+      # only what is still missing. A stray tag is the exception: fix it, then
+      # re-run.
       #
       # Publish mode only. `has-changesets` is true in version-PR mode, where
       # the tree holds the NEXT versions on the release branch.
@@ -177,11 +211,12 @@ jobs:
         env:
           # Read-only token, same as the install step. Publishing stays on OIDC.
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          APP_PACKAGE: ${{ inputs.app-release-package }}
         run: |
           set -euo pipefail
           # One row per workspace package:
           #   name  version  dir  tag  here  state  action
-          # here   = its tag points at GITHUB_SHA (this commit released it)
+          # here   = its tag points at GITHUB_SHA
           # state  = private | present | missing | unreadable (on npm)
           # action = publish | none
           plan="$RUNNER_TEMP/release-plan.tsv"
@@ -189,6 +224,8 @@ jobs:
           pnpm list -r --depth -1 --json > "$RUNNER_TEMP/release-pkgs.json"
           total="$(jq 'length' "$RUNNER_TEMP/release-pkgs.json")"
           count=0
+          app_found=false
+          untagged=""
 
           while IFS=$'\t' read -r name dir; do
             [ -n "$name" ] || continue
@@ -211,6 +248,16 @@ jobs:
             if [ "$(git rev-parse -q --verify "refs/tags/${tag}^{commit}" || true)" = "$GITHUB_SHA" ]; then
               here=true
             fi
+            # bumped = this commit raised the version. A package new or moved
+            # here has no prev; a revert lowers it. Neither is a release.
+            prev="$(git show "${GITHUB_SHA}^:${rel:+$rel/}package.json" 2>/dev/null \
+              | jq -r '.version // empty')" || prev=""
+            bumped=false
+            if [ -n "$prev" ] && [ "$prev" != "$version" ] \
+              && [ "$(printf '%s\n%s\n' "$prev" "$version" | sort -V | tail -n 1)" = "$version" ]; then
+              bumped=true
+            fi
+            [ "$name" != "$APP_PACKAGE" ] || app_found=true
 
             action=none
             if [ "$(jq -r '.private // false' "$dir/package.json")" = "true" ]; then
@@ -230,6 +277,14 @@ jobs:
               state=unreadable
               [ "$here" = true ] && action=publish
             fi
+            # A version this commit bumped must be tagged here, or it gets no
+            # Release (no app deploy) and an unreadable package never
+            # publishes. Private non-app packages may be untagged
+            # (privatePackages.tag: false).
+            if [ "$bumped" = true ] && [ "$here" = false ] \
+              && { [ "$state" != private ] || [ "$name" = "$APP_PACKAGE" ]; }; then
+              untagged="${untagged} ${tag}"
+            fi
 
             if [ "$action" = publish ]; then
               tree="$(jq -r '.version // empty' "$dir/package.json")"
@@ -246,6 +301,14 @@ jobs:
               "$name" "$version" "$dir" "$tag" "$here" "$state" "$action" >> "$plan"
           done < <(jq -r '.[] | [.name, .path] | @tsv' "$RUNNER_TEMP/release-pkgs.json")
 
+          if [ -n "$APP_PACKAGE" ] && [ "$app_found" = false ]; then
+            echo "::error title=Unknown app package::app-release-package '${APP_PACKAGE}' is not a workspace package with a version committed at ${GITHUB_SHA}, so no Release or deploy can be cut. Fix the input."
+            exit 1
+          fi
+          if [ -n "$untagged" ]; then
+            echo "::error title=Release not tagged::This commit releases versions whose tag is not on it:${untagged}. Nothing publishes or deploys until it is. A tag left on another commit blocks \`changeset tag\`: check \`git ls-remote --tags origin <tag>\`, fix it, and re-run."
+            exit 1
+          fi
           echo "publish-count=${count}" >> "$GITHUB_OUTPUT"
           echo "${count} package(s) to publish."
 
@@ -271,8 +334,13 @@ jobs:
       - name: Publish changed packages to npm (OIDC)
         id: publish
         if: steps.plan.outputs.publish-count != '0' && steps.plan.outputs.publish-count != ''
-        run: |
+        # npm 11.5.1+ gates Trusted Publishing OIDC and Node 22 ships npm 10, so
+        # upgrade here, only when something publishes. @latest on purpose: a
+        # pinned npm would go stale against npm's own OIDC gate, and the
+        # alternative is a long-lived publish token.
+        run: | # zizmor: ignore[adhoc-packages]
           set -euo pipefail
+          npm install -g npm@latest
           # One failure must not strand the rest: publish every candidate,
           # then fail the step naming the ones that did not land.
           done_file="$RUNNER_TEMP/release-published.txt"
@@ -292,8 +360,11 @@ jobs:
             # Publishing path). Tarball publishes do not run prepublishOnly:
             # the explicit build+smoke step above replaces it in CI, while
             # prepublishOnly still guards manual publishes.
+            # npm 11 lets --access override publishConfig and re-sets an
+            # existing package's visibility, so pass the package's own setting.
+            access="$(jq -r '.publishConfig.access // "restricted"' "$dir/package.json")"
             if ( cd "$dir" && pnpm pack --out "$tgz" ) \
-              && npm publish "$tgz" --access restricted 2>&1 | tee "$log"; then
+              && npm publish "$tgz" --access "$access" 2>&1 | tee "$log"; then
               echo "$name" >> "$done_file"
             elif grep -qiE 'cannot publish over (the )?previously published version|EPUBLISHCONFLICT' "$log"; then
               echo "${name}@${version} is already on the registry."
@@ -310,30 +381,43 @@ jobs:
           fi
 
       # Runs even when a publish failed, so the packages that DID land get
-      # their Release now; the failed ones are skipped and picked up on the
-      # re-run. Uses the App token so `release: published` can trigger other
-      # workflows. Never creates a tag (`--verify-tag`): the tag is pushed by
-      # the step above, and a second write of it would re-fire `push: tags`.
+      # their Release now (an app Release waits); the failed ones are skipped
+      # and picked up on the re-run. Uses the App token so `release: published`
+      # can trigger other workflows. Never creates a tag (`--verify-tag`): the
+      # changesets step pushed it, and a second write would re-fire
+      # `push: tags`.
       - name: Create GitHub Releases
         if: ${{ !cancelled() && steps.plan.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           APP_PACKAGE: ${{ inputs.app-release-package }}
           PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
+          PUBLISH_COUNT: ${{ steps.plan.outputs.publish-count }}
         run: |
           set -euo pipefail
           done_file="$RUNNER_TEMP/release-published.txt"
           [ -f "$done_file" ] || : > "$done_file"
           failed=""
           while IFS=$'\t' read -r name version dir tag here state _action; do
+            # App repos: one Release, for the app.
+            [ -z "$APP_PACKAGE" ] || [ "$name" = "$APP_PACKAGE" ] || continue
             # Only the commit that tagged a version releases it; a later push
             # must not cut Releases for older versions.
-            [ "$here" = true ] || continue
+            if [ "$here" != true ]; then
+              [ -n "$APP_PACKAGE" ] || continue
+              if gh release view "$tag" >/dev/null 2>&1; then
+                echo "::notice title=No app release::${tag} is not on this commit and already has its Release, so nothing deploys."
+              else
+                # A release held or lost on its own commit must not go quiet.
+                echo "::error title=App version never released::${APP_PACKAGE} is at ${version} but ${tag} has no Release, so it never deployed. Fix the cause and re-run the Release run of the commit ${tag} points at."
+                failed="${failed} ${tag}"
+              fi
+              continue
+            fi
             if [ -n "$APP_PACKAGE" ]; then
-              # App repos: one Release, for the app. It fires the deploy and
-              # the announcement, so hold it until every publish has landed.
-              [ "$name" = "$APP_PACKAGE" ] || continue
-              if [ "$PUBLISH_OUTCOME" = failure ]; then
+              # The app Release fires the deploy and the announcement, so hold
+              # it until every publish has landed (a failed build skips them).
+              if [ "${PUBLISH_COUNT:-0}" != 0 ] && [ "$PUBLISH_OUTCOME" != success ]; then
                 echo "::warning::Holding the ${tag} Release until the failed publish is fixed; the re-run creates it."
                 continue
               fi
@@ -413,13 +497,13 @@ jobs:
 
           missing=""
           unreadable=""
+          not_public=""
           checked=0
 
           while IFS=$'\t' read -r name version dir; do
             [ -n "$name" ] || continue
             [ -f "$dir/package.json" ] || continue
-            # Private packages are versioned and tagged (a deployable app gets its
-            # `app@<v>` tag) but never published, so they have nothing to verify.
+            # Private packages are never published, so they have nothing to verify.
             if [ "$(jq -r '.private // false' "$dir/package.json")" = "true" ]; then
               continue
             fi
@@ -439,6 +523,18 @@ jobs:
             checked=$((checked + 1))
             if [ "$(npm view "${name}@${version}" version 2>/dev/null || true)" = "$version" ]; then
               echo "  ok        ${name}@${version}"
+              # A public package must be readable anonymously.
+              if [ "$(jq -r '.publishConfig.access // empty' "$dir/package.json")" = public ]; then
+                code="$(curl -sS -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/${name//\//%2f}" || true)"
+                case "$code" in
+                  200) ;;
+                  404)
+                    echo "  PRIVATE   ${name} (publishConfig.access is public)"
+                    not_public="${not_public} ${name}"
+                    ;;
+                  *) echo "::warning title=Visibility unverified::${name}: the registry answered ${code:-nothing} to an anonymous read." ;;
+                esac
+              fi
             elif npm view "$name" name >/dev/null 2>&1; then
               # The package is readable but this version is not there: a real hole.
               echo "  MISSING   ${name}@${version}"
@@ -462,11 +558,19 @@ jobs:
             # here is "could not verify", not "broken".
             echo "::warning title=Registry parity unverified::Could not read these packages from npm:${unreadable}. npm returns 404 for both 'unpublished' and 'unauthorized', so this is not evidence of a missing release -- it means parity could not be checked. Pass the optional NPM_TOKEN secret to this workflow to enable it."
           fi
+          if [ -n "$not_public" ]; then
+            echo "::error title=Public package is private::publishConfig.access is public but npm hides these from anonymous reads:${not_public}. Restore with \`npm access set status=public <name>\`."
+          fi
           if [ -n "$missing" ]; then
             echo "::error title=Version not on the registry::These versions are committed but not on npm:${missing}. Publishing is driven by registry state, so re-running the release run for this commit (once nothing is pending in .changeset/) publishes exactly what is missing -- no tag or Release needs deleting."
             exit 1
           fi
-          if [ -n "$unreadable" ]; then
+          if [ -n "$not_public" ]; then
+            exit 1
+          fi
+          if [ "$checked" -eq 0 ]; then
+            echo "Registry parity skipped: no public packages."
+          elif [ -n "$unreadable" ]; then
             echo "Registry parity checked for ${checked} package(s); some could not be read (see warning above)."
           else
             echo "Registry parity verified for ${checked} published package(s)."

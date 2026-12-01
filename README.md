@@ -360,6 +360,13 @@ that already exist (`changesets/action` no longer creates them). Fix the cause
 "unpublished" from "unauthorised", so an unreadable package is only published
 on the commit that tagged it, and a version npm already has is treated as done.
 
+The run fails rather than going green with nothing to deploy. A tag on the
+commit that is not on `origin`, a version this commit bumped whose tag is not on
+it (public packages and the `app-release-package`), or an `app-release-package`
+that names no workspace package fails it before anything publishes. In app
+repos, a push that does not release the app logs a notice, or fails if the
+app's current version never got its Release.
+
 ```yaml
 # .github/workflows/release.yml  (in the package repo)
 name: Release
@@ -390,15 +397,19 @@ jobs:
 - `GITOPS_APP_ID` / `GITOPS_APP_PRIVATE_KEY` available to the repo (org secrets
   scoped to it), and the GitHub App installed on the repo.
 - Each **publishable** (non-private) package registers an npm Trusted Publisher
-  and builds itself in its own `prepublishOnly`. Private packages are versioned
-  and tagged but never published.
+  and builds from its `build` script under `packages/` (the workflow runs it
+  before publishing; tarball publishes skip `prepublishOnly`). Private packages are versioned, and tagged
+  when `privatePackages.tag` is on, but never published.
+- A package publishes with its own `publishConfig.access` (default
+  `restricted`), and the parity check fails if one marked `public` is not
+  readable anonymously.
 
 ### Inputs / secrets
 
 | Input | Default | Description |
 |-------|---------|-------------|
 | `node-version` | `24` | Node version (22+ required for npm OIDC) |
-| `app-release-package` | `''` | Optional workspace package (e.g. a private deployable app). When set, only that package gets a GitHub Release (`<name>@<version>`, notes from its `CHANGELOG.md`, cut on the commit that tagged it and only once every npm publish has landed) so a `release: published` workflow (e.g. release-email) fires. Empty = every tagged package gets a Release |
+| `app-release-package` | `''` | Optional workspace package (e.g. a private deployable app). When set, only that package gets a GitHub Release (its tag, `<name>@<version>` or `v<version>` in a single-package repo; notes from its `CHANGELOG.md`; cut on the commit that tagged it and only once every npm publish has landed) so a `release: published` workflow (e.g. release-email) fires. An unknown name, or a current version with no Release, fails the run. Empty = every tagged package gets a Release |
 
 | Secret | Required | Description |
 |--------|----------|-------------|

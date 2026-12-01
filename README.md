@@ -828,6 +828,14 @@ It provides:
   after a 1-day release age, so internal package bumps flow with no manual work.
 - **Grouped Auth.js bumps** (`next-auth`, `@auth/*`) so the beta convergence stays
   coordinated across repos.
+- **Majors on request**: non-Actions majors open only when ticked on the
+  Dependency Dashboard; security fixes still open on their own.
+- **Dockerfile pins**: exact `pkg@x.y.z` pins on `npm install`/`pnpm add` lines in
+  `Dockerfile.prebuilt`, `.migrate` and `.worker` move in the same branch as
+  `package.json`.
+- **Holds** (`allowedVersions`, which also hide security fixes for that package):
+  see the `HOLD:` rules in `renovate-config.json`.
+- **Monthly schedule** for the low-traffic repos listed in `matchRepositories`.
 
 Run **one** bot: standardize on Renovate and disable Dependabot *version* updates
 (keep its security alerts). The same read-only token serves local installs

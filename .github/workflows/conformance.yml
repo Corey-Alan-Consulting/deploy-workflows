@@ -34,7 +34,9 @@ jobs:
     # Skip in this repo's own PRs: deploy-workflows carries an acknowledged
     # zizmor backlog (template-injection refactor in build-push-*) tracked by
     # its own pr-checks zizmor job; the ruleset targets APP repos.
-    if: github.repository != 'Corey-Alan-Consulting/deploy-workflows'
+    # Also skipped on the release App's own Changesets release PR (see
+    # app-pr-checks.yml); a skipped job still passes the required workflow.
+    if: github.repository != 'Corey-Alan-Consulting/deploy-workflows' && (github.head_ref != 'changeset-release/main' || github.event.pull_request.user.login != 'gitops-helper[bot]' || github.actor != 'gitops-helper[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

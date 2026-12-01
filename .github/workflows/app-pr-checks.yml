@@ -39,6 +39,12 @@
 # honest re-run instead of a dishonest skip, which is the correct direction
 # for the failure to lean.
 #
+# EVERY JOB SKIPS on the Changesets release PR: changeset-release/main, opened
+# by gitops-helper[bot] AND this event triggered by it. Its diff is versions,
+# CHANGELOGs and a lockfile-only install over changes that each passed these
+# checks in their own PR; a skipped job still satisfies its required check.
+# A human push to that branch, or any other author, runs the full set.
+#
 # Caller contract (permissions the caller job must grant):
 #   permissions:
 #     contents: read         # checkout, dependency review
@@ -127,6 +133,7 @@ on:
 jobs:
   conventional-commit:
     name: Conventional Commit Check
+    if: github.head_ref != 'changeset-release/main' || github.event.pull_request.user.login != 'gitops-helper[bot]' || github.actor != 'gitops-helper[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -151,6 +158,7 @@ jobs:
 
   test:
     name: Test & Quality
+    if: github.head_ref != 'changeset-release/main' || github.event.pull_request.user.login != 'gitops-helper[bot]' || github.actor != 'gitops-helper[bot]'
     runs-on: ubuntu-latest
     # 30, not 15. The Build step added in v1.12.0 made 15 too tight: the job
     # now installs, generates, lints, type-checks, BUILDS and tests in one
@@ -234,6 +242,7 @@ jobs:
 
   security:
     name: Security Scan
+    if: github.head_ref != 'changeset-release/main' || github.event.pull_request.user.login != 'gitops-helper[bot]' || github.actor != 'gitops-helper[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -319,7 +328,7 @@ jobs:
 
   secret-scan:
     name: Secret Scan (gitleaks)
-    if: github.head_ref != 'changeset-release/main'
+    if: github.head_ref != 'changeset-release/main' || github.event.pull_request.user.login != 'gitops-helper[bot]' || github.actor != 'gitops-helper[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -358,6 +367,7 @@ jobs:
   # continue-on-error'd. The gates in THIS file are out of callers' reach.
   ci-gates:
     name: CI gates intact
+    if: github.head_ref != 'changeset-release/main' || github.event.pull_request.user.login != 'gitops-helper[bot]' || github.actor != 'gitops-helper[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -443,6 +453,7 @@ jobs:
   # the secret behind it is silently missing (the reggiesbbq Sentry incident).
   pr-size:
     name: PR size (advisory)
+    if: github.head_ref != 'changeset-release/main' || github.event.pull_request.user.login != 'gitops-helper[bot]' || github.actor != 'gitops-helper[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:
@@ -486,7 +497,7 @@ jobs:
 
   template-tokens:
     name: Template Token Check
-    if: inputs.template-tokens-check
+    if: inputs.template-tokens-check && (github.head_ref != 'changeset-release/main' || github.event.pull_request.user.login != 'gitops-helper[bot]' || github.actor != 'gitops-helper[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

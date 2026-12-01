@@ -31,7 +31,9 @@ permissions:
 jobs:
   security-gate:
     name: PR security gate
-    if: github.repository != 'Corey-Alan-Consulting/deploy-workflows'
+    # Skipped here and on the release App's own Changesets release PR (see
+    # app-pr-checks.yml). A skipped job still passes the required workflow.
+    if: github.repository != 'Corey-Alan-Consulting/deploy-workflows' && (github.head_ref != 'changeset-release/main' || github.event.pull_request.user.login != 'gitops-helper[bot]' || github.actor != 'gitops-helper[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

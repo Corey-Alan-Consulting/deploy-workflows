@@ -78,7 +78,7 @@ on:
         type: string
         default: android/app/build/outputs/bundle/release/app-release.aab
       forbidden-manifest-permissions:
-        description: 'Regex of permissions that must NOT appear in the merged manifest (e.g. "AD_ID|READ_MEDIA_IMAGES"). Empty = skip the check.'
+        description: 'Regex of permissions that must NOT appear in the AAB manifest (e.g. "AD_ID|READ_MEDIA_IMAGES"). Empty = skip the check.'
         required: false
         type: string
         default: ''
@@ -92,11 +92,31 @@ on:
         required: false
         type: string
         default: ''
-      merged-manifest-path:
-        description: 'Merged manifest path relative to app-directory. Empty = the single AndroidManifest.xml under android/app/build/intermediates/merged_manifests/release/.'
+      expected-version-code:
+        description: 'android:versionCode the AAB must declare, so a build never ships under a code other than the one planned. Empty = skip.'
         required: false
         type: string
         default: ''
+      min-target-sdk:
+        description: 'Lowest targetSdkVersion the AAB may declare: Play refuses updates below its yearly floor (API 36 since 31 Aug 2026). Empty = skip.'
+        required: false
+        type: string
+        default: '36'
+      require-no-backup:
+        description: 'Require allowBackup="false" and the withNoBackup rules in the AAB manifest'
+        required: false
+        type: boolean
+        default: false
+      require-mapping:
+        description: 'Require the R8 mapping in the AAB, which Play uses to deobfuscate crashes'
+        required: false
+        type: boolean
+        default: false
+      require-native-symbols:
+        description: 'Require native debug symbols in the AAB (ndk.debugSymbolLevel / withNativeDebugSymbols), which Play uses to symbolicate native crashes and ANRs'
+        required: false
+        type: boolean
+        default: false
       track:
         description: 'Play track to upload to'
         required: false
@@ -245,35 +265,31 @@ jobs:
         with:
           bundle: ${{ inputs.app-directory }}/${{ inputs.aab-path }}
 
-      - name: Locate merged manifest
-        id: manifest
-        if: ${{ inputs.forbidden-manifest-permissions != '' }}
-        shell: bash
-        env:
-          MANIFEST: ${{ inputs.merged-manifest-path }}
-        run: |
-          set -euo pipefail
-          if [ -z "$MANIFEST" ]; then
-            dir=android/app/build/intermediates/merged_manifests/release
-            matches=()
-            if [ -d "$dir" ]; then
-              mapfile -t matches < <(find "$dir" -name AndroidManifest.xml -type f)
-            fi
-            if [ "${#matches[@]}" -ne 1 ]; then
-              echo "::error::expected one AndroidManifest.xml under ${dir}, found ${#matches[@]}; set merged-manifest-path"
-              [ "${#matches[@]}" -eq 0 ] || printf '%s\n' "${matches[@]}"
-              exit 1
-            fi
-            MANIFEST=${matches[0]}
-          fi
-          echo "path=${MANIFEST}" >> "$GITHUB_OUTPUT"
-
-      - name: Verify merged manifest is policy-clean
-        if: ${{ inputs.forbidden-manifest-permissions != '' }}
+      # The manifest Play receives: package, versionCode, targetSdk, release
+      # flags and permissions are read from the AAB, not Gradle's intermediates.
+      - name: Verify AAB manifest and metadata
         uses: $/.github/actions/verify-android-manifest
         with:
-          artifact: ${{ inputs.app-directory }}/${{ steps.manifest.outputs.path }}
+          artifact: ${{ inputs.app-directory }}/${{ inputs.aab-path }}
+          package-name: ${{ inputs.package-name }}
+          version-code: ${{ inputs.expected-version-code }}
+          min-target-sdk: ${{ inputs.min-target-sdk }}
           forbidden-permissions: ${{ inputs.forbidden-manifest-permissions }}
+          require-no-backup: ${{ inputs.require-no-backup }}
+          require-mapping: ${{ inputs.require-mapping }}
+          require-native-symbols: ${{ inputs.require-native-symbols }}
+
+      # The sideload APK skips Play, so it gets the same manifest gates.
+      - name: Verify APK manifest
+        if: ${{ inputs.apk-path != '' }}
+        uses: $/.github/actions/verify-android-manifest
+        with:
+          artifact: ${{ inputs.app-directory }}/${{ inputs.apk-path }}
+          package-name: ${{ inputs.package-name }}
+          version-code: ${{ inputs.expected-version-code }}
+          min-target-sdk: ${{ inputs.min-target-sdk }}
+          forbidden-permissions: ${{ inputs.forbidden-manifest-permissions }}
+          require-no-backup: ${{ inputs.require-no-backup }}
 
       - name: Upload AAB artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

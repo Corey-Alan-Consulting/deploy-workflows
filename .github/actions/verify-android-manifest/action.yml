@@ -1,6 +1,7 @@
 name: Verify Android manifest
 description: >
-  Policy checks on the manifest an app actually ships: decoded from an AAB
+  Policy checks on the manifest an app actually ships, and on an AAB's
+  deobfuscation and symbol metadata: decoded from an AAB
   (bundletool), an APK (apkanalyzer), or a merged AndroidManifest.xml.
   Needs Java (setup-java) and, for an APK, the Android cmdline-tools
   (setup-android).
@@ -17,6 +18,26 @@ inputs:
     description: 'applicationId the manifest must declare. Empty = skip.'
     required: false
     default: ''
+  version-code:
+    description: 'android:versionCode the manifest must declare. Empty = skip.'
+    required: false
+    default: ''
+  min-target-sdk:
+    description: 'Lowest allowed targetSdkVersion (a whole number). Empty = skip.'
+    required: false
+    default: ''
+  release:
+    description: 'Refuse android:debuggable and android:usesCleartextTraffic unless absent or "false"; warn that a networkSecurityConfig is not decoded'
+    required: false
+    default: 'true'
+  require-mapping:
+    description: 'An .aab must carry the R8 mapping (BUNDLE-METADATA), which Play uses to deobfuscate'
+    required: false
+    default: 'false'
+  require-native-symbols:
+    description: 'An .aab must carry native debug symbols (BUNDLE-METADATA) for every ABI it ships libraries for, which Play uses to symbolicate'
+    required: false
+    default: 'false'
   require-no-backup:
     description: 'Require allowBackup="false" plus the fullBackupContent and dataExtractionRules that withNoBackup sets'
     required: false
@@ -41,8 +62,25 @@ runs:
         FORBIDDEN: ${{ inputs.forbidden-permissions }}
         REQUIRE_NO_BACKUP: ${{ inputs.require-no-backup }}
         PACKAGE_NAME: ${{ inputs.package-name }}
+        VERSION_CODE: ${{ inputs.version-code }}
+        MIN_TARGET_SDK: ${{ inputs.min-target-sdk }}
+        RELEASE: ${{ inputs.release }}
       run: |
         set -euo pipefail
-        args=("$MANIFEST" --forbidden "$FORBIDDEN" --package "$PACKAGE_NAME")
+        # A skipped check should be visible, e.g. an input wired to a misspelled output.
+        [ -n "$VERSION_CODE" ] || echo "::notice::version-code is empty; versionCode not checked"
+        [ -n "$MIN_TARGET_SDK" ] || echo "::notice::min-target-sdk is empty; targetSdkVersion not checked"
+        args=("$MANIFEST" --forbidden "$FORBIDDEN" --package "$PACKAGE_NAME" --version-code "$VERSION_CODE")
+        [ -z "$MIN_TARGET_SDK" ] || args+=(--min-target-sdk "$MIN_TARGET_SDK")
         [ "$REQUIRE_NO_BACKUP" != true ] || args+=(--require-no-backup)
+        [ "$RELEASE" != true ] || args+=(--release)
         python3 "$GITHUB_ACTION_PATH/check-manifest.py" "${args[@]}"
+
+    - name: Check the bundle's metadata
+      if: ${{ inputs.require-mapping == 'true' || inputs.require-native-symbols == 'true' }}
+      shell: bash
+      env:
+        ARTIFACT: ${{ inputs.artifact }}
+        REQUIRE_MAPPING: ${{ inputs.require-mapping }}
+        REQUIRE_NATIVE_SYMBOLS: ${{ inputs.require-native-symbols }}
+      run: bash "$GITHUB_ACTION_PATH/check-bundle.sh"

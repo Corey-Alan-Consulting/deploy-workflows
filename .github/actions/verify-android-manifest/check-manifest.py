@@ -47,12 +47,48 @@ def check_no_backup(app):
     return errors
 
 
+def check_release(app):
+    """A store build must not be debuggable or allow cleartext HTTP.
+
+    Anything but absent or a literal "false" fails: a resource reference
+    (@bool/...) can't be resolved from the manifest alone.
+    """
+    errors = []
+    for attr in ("debuggable", "usesCleartextTraffic"):
+        value = app.get(f"{ANDROID}{attr}")
+        if value not in (None, "false"):
+            errors.append(f'<application> sets android:{attr}="{value}" in a release build')
+    return errors
+
+
+def release_warnings(app):
+    """What --release can't decide from the manifest."""
+    config = app.get(f"{ANDROID}networkSecurityConfig")
+    if config:
+        return [f"android:networkSecurityConfig={config} is not decoded; check it doesn't "
+                "set cleartextTrafficPermitted=\"true\""]
+    return []
+
+
+def check_target_sdk(root, minimum):
+    sdk = root.find("uses-sdk")
+    raw = sdk.get(f"{ANDROID}targetSdkVersion") if sdk is not None else None
+    if raw is None or not raw.isdigit():
+        return [f"no numeric targetSdkVersion in <uses-sdk> (found {raw!r})"]
+    if int(raw) < minimum:
+        return [f"targetSdkVersion is {raw}, below the required {minimum}"]
+    return []
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("manifest")
     p.add_argument("--forbidden", default="", help="regex; a matching line fails")
     p.add_argument("--require-no-backup", action="store_true")
     p.add_argument("--package", default="", help="applicationId the manifest must declare")
+    p.add_argument("--version-code", default="", help="android:versionCode the manifest must declare")
+    p.add_argument("--min-target-sdk", default="", help="lowest allowed targetSdkVersion")
+    p.add_argument("--release", action="store_true", help="refuse debuggable and cleartext")
     args = p.parse_args(argv)
 
     with open(args.manifest, "rb") as f:
@@ -70,9 +106,22 @@ def main(argv=None):
         print(f"::error::{args.manifest} has no <application>")
         return 1
 
+    if args.min_target_sdk and not args.min_target_sdk.isdigit():
+        print(f"::error::min-target-sdk must be a whole number, got {args.min_target_sdk!r}")
+        return 1
+
     errors = []
     if args.package and root.get("package") != args.package:
         errors.append(f"package is {root.get('package')!r}, expected {args.package!r}")
+    version_code = root.get(f"{ANDROID}versionCode")
+    if args.version_code and version_code != args.version_code:
+        errors.append(f"versionCode is {version_code!r}, expected {args.version_code!r}")
+    if args.min_target_sdk:
+        errors += check_target_sdk(root, int(args.min_target_sdk))
+    if args.release:
+        errors += check_release(app)
+        for w in release_warnings(app):
+            print(f"::warning::{w}")
     if args.forbidden:
         errors += check_forbidden(raw.decode("utf-8", "replace"), args.forbidden)
     if args.require_no_backup:

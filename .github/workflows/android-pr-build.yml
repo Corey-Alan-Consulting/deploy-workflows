@@ -32,6 +32,11 @@ on:
         required: false
         type: boolean
         default: true
+      min-target-sdk:
+        description: 'Lowest targetSdkVersion the APK may declare (Play floor). Empty = skip.'
+        required: false
+        type: string
+        default: '36'
       architectures:
         description: 'reactNativeArchitectures to compile; one ABI keeps a PR build fast'
         required: false
@@ -171,3 +176,4 @@ jobs:
           package-name: ${{ inputs.package-name }}
           forbidden-permissions: ${{ inputs.forbidden-manifest-permissions }}
           require-no-backup: ${{ inputs.require-no-backup }}
+          min-target-sdk: ${{ inputs.min-target-sdk }}

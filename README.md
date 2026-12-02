@@ -437,7 +437,7 @@ way as the reusable workflows (`@<sha> # v1.x.y`, or `@v1` inside this repo).
 | `desktop-build-setup` | The shared front half of every desktop release: checkout → Bitwarden secrets (two-project pattern) → pnpm + Node with the private registry → install-with-retry → Turbo remote cache → build → an app-specific `prebuild-command` hook (e.g. FFmpeg). A desktop workflow calls this, then does only its own signing + electron-builder + publish. |
 | `publish-desktop-feed` | Publish freshly built electron-builder artifacts to the **beta** channel of a Cloudflare R2 update feed (versioned binaries immutable at bucket root; `latest*.yml` renamed to `beta*.yml` no-cache; website installer staged for later promotion). Stable files are never touched — promotion is a separate approval-gated workflow. |
 | `play-publish` | Upload a signed AAB to a Google Play track (`mode: upload`) or promote a closed track to production (`mode: promote`). Auth is keyless Application Default Credentials — run `google-github-actions/auth` first. |
-| `verify-android-manifest` | Policy checks on the manifest an app ships, decoded from an AAB (bundletool), an APK (`apkanalyzer`) or a merged `AndroidManifest.xml`: forbidden permissions (a regex, grep-style) and, with `require-no-backup`, `allowBackup="false"` plus withNoBackup's rules. Shared by `android-release.yml` and `android-pr-build.yml`. |
+| `verify-android-manifest` | Policy checks on the manifest an app ships, decoded from an AAB (bundletool), an APK (`apkanalyzer`) or a merged `AndroidManifest.xml`: package name, versionCode, a targetSdk floor, not debuggable and no cleartext HTTP (`release`, on by default; a `networkSecurityConfig` is flagged as not decoded), forbidden permissions (a regex, grep-style) and, with `require-no-backup`, `allowBackup="false"` plus withNoBackup's rules. On an AAB it can also require a non-empty R8 mapping and native debug symbols for every ABI shipped. A check whose input is empty is skipped with a notice. Shared by `android-release.yml` and `android-pr-build.yml`. |
 | `verify-aab-alignment` | Fail the build if any `arm64-v8a` `.so` in an AAB/APK lacks 16 KB-aligned LOAD segments (Play targetSdk 35+ hard gate). Pure stdlib. |
 | `asc-submit` | Attach a processed TestFlight build to an App Store version and submit for App Review via the App Store Connect API. The iOS build itself is produced elsewhere (e.g. Xcode Cloud). |
 
@@ -623,10 +623,20 @@ release with the debug key.
   and, when `apk-path` is set, the APK's signers (`apksigner verify
   --print-certs`) must all match, or the job fails before anything is uploaded.
 
-`forbidden-manifest-permissions` checks `merged-manifest-path` (relative to
-`app-directory`). Empty, the default, uses the one `AndroidManifest.xml` under
-`android/app/build/intermediates/merged_manifests/release/` and fails unless
-there is exactly one.
+**AAB checks.** Before anything is uploaded, the AAB's own manifest (decoded
+with bundletool) must declare `package-name`, must not be debuggable or allow
+cleartext HTTP, and must target at least `min-target-sdk` (default `36`, Play's
+floor since 31 Aug 2026). Opt-in checks on the same AAB:
+
+- `expected-version-code`: the exact `versionCode` this release was planned for.
+- `forbidden-manifest-permissions`: a regex; any matching manifest line fails.
+- `require-no-backup`: `allowBackup="false"` plus the withNoBackup rules.
+- `require-mapping` / `require-native-symbols`: the R8 mapping and native debug
+  symbols (`withNativeDebugSymbols`) in `BUNDLE-METADATA`, which Play uses to
+  make crash and ANR reports readable.
+
+`merged-manifest-path` is gone: the shipped AAB is checked instead of Gradle's
+intermediates.
 
 ```yaml
     with:
@@ -671,7 +681,9 @@ refuses a debug-signed release in CI), `./gradlew assembleRelease` for one ABI
 (`architectures`, default `arm64-v8a`), then `verify-android-manifest` on the
 APK. `env` takes non-secret `KEY=VALUE` lines; it may not set `PATH`,
 `NODE_OPTIONS`, `ANDROID_*`, `GITHUB_*` and the like. `require-no-backup`
-defaults to `true`.
+defaults to `true`. The APK also gets the release checks (not debuggable, no
+cleartext HTTP) and a targetSdk floor of `min-target-sdk` (default 36; empty
+skips it).
 
 ```yaml
 # .github/workflows/pr-checks.yml  (in the app repo)

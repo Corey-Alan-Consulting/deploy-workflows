@@ -175,8 +175,10 @@ jobs:
           # digests (#658) and cosign signs the index digest below.
           provenance: mode=max
           sbom: true
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # One cache per image: unscoped, a repo's parallel web and worker
+          # builds overwrite each other's cache (the migrate build has its own).
+          cache-from: type=gha,scope=${{ inputs.ar_repository }}
+          cache-to: type=gha,mode=max,scope=${{ inputs.ar_repository }}
 
       # Pin cosign — an unpinned installer floats and silently flipped v2->v3.
       - name: Sign image

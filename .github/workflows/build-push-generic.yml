@@ -176,7 +176,7 @@ jobs:
           provenance: mode=max
           sbom: true
           # One cache per image: unscoped, a repo's parallel web and worker
-          # builds overwrite each other's cache (the migrate build has its own).
+          # builds overwrite each other's cache.
           cache-from: type=gha,scope=${{ inputs.ar_repository }}
           cache-to: type=gha,mode=max,scope=${{ inputs.ar_repository }}
 

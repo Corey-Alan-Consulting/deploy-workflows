@@ -1,0 +1,173 @@
+# Reusable Android PR build: the release variant an app ships, minus the
+# upload key. Expo prebuild with the caller's (production) env, a throwaway
+# keystore, a minified single-ABI assembleRelease (R8, lintVital and the
+# release Metro bundle), then the manifest policy checks android-release.yml
+# runs, against the APK. Inputs and an example: README "Android PR build".
+
+name: Android PR build
+
+on:
+  workflow_call:
+    inputs:
+      app-directory:
+        required: false
+        type: string
+        default: apps/mobile
+      package-name:
+        description: 'applicationId the variant must build, e.g. com.example.app'
+        required: true
+        type: string
+      env:
+        description: 'Non-secret KEY=VALUE lines exported to prebuild and Gradle (e.g. the production variant selection). One per line.'
+        required: false
+        type: string
+        default: ''
+      forbidden-manifest-permissions:
+        description: 'Regex; any line of the APK manifest matching it fails (as in android-release.yml). Empty = skip.'
+        required: false
+        type: string
+        default: ''
+      require-no-backup:
+        description: 'Require allowBackup="false" and the withNoBackup rules in the APK manifest'
+        required: false
+        type: boolean
+        default: true
+      architectures:
+        description: 'reactNativeArchitectures to compile; one ABI keeps a PR build fast'
+        required: false
+        type: string
+        default: arm64-v8a
+      prebuild-command:
+        description: 'Generates android/ in app-directory before Gradle. Empty = the app commits android/.'
+        required: false
+        type: string
+        default: pnpm exec expo prebuild -p android --clean --no-install
+      workspace-build-filter:
+        description: 'pnpm --filter selector to compile workspace deps before bundling (e.g. "@example/mobile^..."). Empty = skip.'
+        required: false
+        type: string
+        default: ''
+      runner:
+        required: false
+        type: string
+        default: ubuntu-latest
+      timeout-minutes:
+        required: false
+        type: number
+        default: 45
+      node-version:
+        required: false
+        type: string
+        default: '24'
+      npm-scope:
+        required: false
+        type: string
+        default: '@corey-alan-consulting'
+      java-version:
+        required: false
+        type: string
+        default: '17'
+      java-distribution:
+        required: false
+        type: string
+        default: zulu
+      gradle-cache:
+        description: 'Restore ~/.gradle (dependencies and wrapper) keyed on the lockfile; saved only outside pull_request runs'
+        required: false
+        type: boolean
+        default: true
+    secrets:
+      npm-token:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Android release build
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.app-directory }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check architectures
+        working-directory: .
+        shell: bash
+        env:
+          ARCHITECTURES: ${{ inputs.architectures }}
+        run: |
+          if [[ ! "$ARCHITECTURES" =~ ^[a-z0-9_-]+(,[a-z0-9_-]+)*$ ]]; then
+            echo "::error::architectures must be a comma-separated ABI list, got $ARCHITECTURES"
+            exit 1
+          fi
+
+      - name: Set up the build
+        id: setup
+        uses: $/.github/actions/android-build-setup
+        with:
+          app-directory: ${{ inputs.app-directory }}
+          env: ${{ inputs.env }}
+          node-version: ${{ inputs.node-version }}
+          npm-scope: ${{ inputs.npm-scope }}
+          npm-token: ${{ secrets.npm-token }}
+          workspace-build-filter: ${{ inputs.workspace-build-filter }}
+          prebuild-command: ${{ inputs.prebuild-command }}
+          gradle-cache: ${{ inputs.gradle-cache }}
+          java-version: ${{ inputs.java-version }}
+          java-distribution: ${{ inputs.java-distribution }}
+
+      # withReleaseSigning fails a release task in CI without a keystore (it
+      # never debug-signs), so sign with a key made here and thrown away.
+      - name: Create throwaway keystore
+        working-directory: .
+        shell: bash
+        run: |
+          set -euo pipefail
+          pass="$(openssl rand -hex 24)"
+          echo "::add-mask::$pass"
+          ks="$RUNNER_TEMP/pr-build.p12"
+          keytool -genkeypair -noprompt -storetype PKCS12 -keystore "$ks" \
+            -alias pr-build -keyalg RSA -keysize 2048 -validity 2 \
+            -dname "CN=PR build (throwaway)" -storepass "$pass" -keypass "$pass" >/dev/null
+          {
+            echo "ANDROID_KEYSTORE_PATH=$ks"
+            echo "ANDROID_KEYSTORE_PASSWORD=$pass"
+            echo "ANDROID_KEY_ALIAS=pr-build"
+            echo "ANDROID_KEY_PASSWORD=$pass"
+          } >> "$GITHUB_ENV"
+
+      - name: Build release APK
+        id: gradle
+        shell: bash
+        env:
+          ARCHITECTURES: ${{ inputs.architectures }}
+        run: |
+          set -euo pipefail
+          cd android
+          ./gradlew assembleRelease --no-daemon "-PreactNativeArchitectures=${ARCHITECTURES}"
+
+      # Never from a PR: its cache is scoped to that PR, and a multi-GB entry
+      # per PR evicts the default branch's. Main or dispatch runs seed it.
+      - name: Save Gradle cache
+        if: ${{ inputs.gradle-cache && github.event_name != 'pull_request' && steps.setup.outputs.gradle-cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.setup.outputs.gradle-cache-key }}
+
+      - name: Verify APK manifest
+        uses: $/.github/actions/verify-android-manifest
+        with:
+          artifact: ${{ inputs.app-directory }}/android/app/build/outputs/apk/release/app-release.apk
+          package-name: ${{ inputs.package-name }}
+          forbidden-permissions: ${{ inputs.forbidden-manifest-permissions }}
+          require-no-backup: ${{ inputs.require-no-backup }}

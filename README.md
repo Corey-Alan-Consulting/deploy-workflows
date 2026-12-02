@@ -437,6 +437,7 @@ way as the reusable workflows (`@<sha> # v1.x.y`, or `@v1` inside this repo).
 | `desktop-build-setup` | The shared front half of every desktop release: checkout → Bitwarden secrets (two-project pattern) → pnpm + Node with the private registry → install-with-retry → Turbo remote cache → build → an app-specific `prebuild-command` hook (e.g. FFmpeg). A desktop workflow calls this, then does only its own signing + electron-builder + publish. |
 | `publish-desktop-feed` | Publish freshly built electron-builder artifacts to the **beta** channel of a Cloudflare R2 update feed (versioned binaries immutable at bucket root; `latest*.yml` renamed to `beta*.yml` no-cache; website installer staged for later promotion). Stable files are never touched — promotion is a separate approval-gated workflow. |
 | `play-publish` | Upload a signed AAB to a Google Play track (`mode: upload`) or promote a closed track to production (`mode: promote`). Auth is keyless Application Default Credentials — run `google-github-actions/auth` first. |
+| `verify-android-manifest` | Policy checks on the manifest an app ships, decoded from an AAB (bundletool), an APK (`apkanalyzer`) or a merged `AndroidManifest.xml`: forbidden permissions (a regex, grep-style) and, with `require-no-backup`, `allowBackup="false"` plus withNoBackup's rules. Shared by `android-release.yml` and `android-pr-build.yml`. |
 | `verify-aab-alignment` | Fail the build if any `arm64-v8a` `.so` in an AAB/APK lacks 16 KB-aligned LOAD segments (Play targetSdk 35+ hard gate). Pure stdlib. |
 | `asc-submit` | Attach a processed TestFlight build to an App Store version and submit for App Review via the App Store Connect API. The iOS build itself is produced elsewhere (e.g. Xcode Cloud). |
 
@@ -602,6 +603,10 @@ sideloaded device, also build a signed APK and turn off the Play upload:
       publish: false
 ```
 
+`env` takes non-secret `KEY=VALUE` lines (e.g. the variant selection) and
+exports them to prebuild and Gradle, the same way as `android-pr-build.yml`, so a
+PR build and the release build the same variant.
+
 The app's config plugin must sign the release build from the canonical env
 NAMEs above (`ANDROID_KEYSTORE_PATH`, set by this workflow, plus the
 password, alias and key password); Expo's generated project otherwise signs
@@ -654,6 +659,37 @@ jobs:
         22222222-... > ASC_SUBMIT_PRIVATE_KEY_B64
     secrets:
       bws-token-signing: ${{ secrets.BWS_TOKEN_SIGNING }}
+```
+
+### Android PR build
+
+`android-pr-build.yml` builds the release variant on a pull request, so a
+broken R8 keep rule, `lintVital`, the release Metro bundle or a leaked
+permission fails the PR rather than the store upload: `expo prebuild` with the
+caller's `env` lines, a keystore generated in the job (`withReleaseSigning`
+refuses a debug-signed release in CI), `./gradlew assembleRelease` for one ABI
+(`architectures`, default `arm64-v8a`), then `verify-android-manifest` on the
+APK. `env` takes non-secret `KEY=VALUE` lines; it may not set `PATH`,
+`NODE_OPTIONS`, `ANDROID_*`, `GITHUB_*` and the like. `require-no-backup`
+defaults to `true`.
+
+```yaml
+# .github/workflows/pr-checks.yml  (in the app repo)
+  android-build:
+    needs: changes # path filter on apps/mobile/**
+    if: needs.changes.outputs.mobile == 'true'
+    permissions:
+      contents: read
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/android-pr-build.yml@<sha> # v1.21.0
+    with:
+      app-directory: apps/mobile
+      package-name: com.example.app
+      workspace-build-filter: '@example/mobile^...'
+      env: |
+        APP_ENV=production
+      forbidden-manifest-permissions: '(android\.permission\.RECORD_AUDIO|com\.google\.android\.gms\.permission\.AD_ID)"'
+    secrets:
+      npm-token: ${{ secrets.NPM_TOKEN }}
 ```
 
 ## Reusable Workflows — promotion gates

@@ -1,0 +1,156 @@
+name: Android build setup
+description: >
+  The shared front half of android-release.yml and android-pr-build.yml, so a
+  PR builds what ships: export the build env, free disk, pnpm + Node with the
+  private registry, install with retry, build workspace deps, generate the
+  native project, restore the Gradle cache, Java and the Android SDK. Run after
+  checkout; the caller signs, runs Gradle and saves the Gradle cache.
+
+inputs:
+  app-directory:
+    required: true
+  env:
+    description: 'Non-secret KEY=VALUE lines for prebuild and Gradle, one per line'
+    required: false
+    default: ''
+  node-version:
+    required: false
+    default: '24'
+  npm-scope:
+    required: false
+    default: '@corey-alan-consulting'
+  npm-token:
+    description: 'Reads the private scope at install'
+    required: false
+    default: ''
+  workspace-build-filter:
+    description: 'pnpm --filter selector compiled before bundling. Empty = skip.'
+    required: false
+    default: ''
+  prebuild-command:
+    description: 'Run in app-directory to generate android/. Empty = the app commits android/.'
+    required: false
+    default: ''
+  gradle-cache:
+    required: false
+    default: 'true'
+  java-version:
+    required: false
+    default: '17'
+  java-distribution:
+    required: false
+    default: zulu
+
+outputs:
+  gradle-cache-key:
+    description: 'Primary key of the Gradle cache, for the caller''s save step'
+    value: ${{ steps.gradle-cache.outputs.cache-primary-key }}
+  gradle-cache-hit:
+    value: ${{ steps.gradle-cache.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Export build env
+      shell: bash
+      env:
+        BUILD_ENV: ${{ inputs.env }}
+      run: bash "$GITHUB_ACTION_PATH/export-env.sh"
+
+    # A React Native release build exhausts the ~14 GB free on ubuntu-latest;
+    # drop preinstalled toolchains it never touches.
+    - name: Free up disk space
+      shell: bash
+      run: |
+        df -h /
+        sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+          /usr/local/share/boost /usr/share/swift /opt/hostedtoolcache/CodeQL
+        sudo docker image prune --all --force || true
+        df -h /
+
+    - name: Setup pnpm
+      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+    - name: Setup Node.js
+    # zizmor: ignore[use-trusted-publishing]
+    # FALSE POSITIVE: the token authenticates `pnpm install` of restricted
+    # first-party packages; nothing is published, and registry-url is set
+    # only so .npmrc exists for the read side.
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: ${{ inputs.node-version }}
+        package-manager-cache: false
+        registry-url: 'https://registry.npmjs.org'
+        scope: ${{ inputs.npm-scope }}
+        always-auth: true
+
+    # Retry: @prisma/engines postinstall fetches over the network and
+    # intermittently aborts; reinstall is idempotent under a frozen lockfile.
+    - name: Install dependencies
+      shell: bash
+      env:
+        NODE_AUTH_TOKEN: ${{ inputs.npm-token }}
+      run: |
+        attempt=1
+        max=3
+        until pnpm install --frozen-lockfile; do
+          if [ "$attempt" -ge "$max" ]; then
+            echo "pnpm install failed after ${max} attempts"
+            exit 1
+          fi
+          echo "pnpm install failed (attempt ${attempt}/${max}), retrying in $((attempt * 15))s…"
+          sleep $((attempt * 15))
+          attempt=$((attempt + 1))
+        done
+
+    # Metro resolves workspace deps via their built "exports", so compile them
+    # first (topological; --if-present skips buildless packages).
+    - name: Build workspace deps
+      if: ${{ inputs.workspace-build-filter != '' }}
+      shell: bash
+      env:
+        NODE_AUTH_TOKEN: ${{ inputs.npm-token }}
+        FILTER: ${{ inputs.workspace-build-filter }}
+      run: pnpm --filter "$FILTER" --if-present build
+
+    # Expo continuous native generation: android/ is not committed, so the
+    # native project is generated from app.config before Gradle runs, with the
+    # env exported above.
+    - name: Generate native project
+      if: ${{ inputs.prebuild-command != '' }}
+      shell: bash
+      working-directory: ${{ inputs.app-directory }}
+      env:
+        PREBUILD_COMMAND: ${{ inputs.prebuild-command }}
+      run: |
+        set -euo pipefail
+        eval "$PREBUILD_COMMAND"
+        test -f android/gradlew
+
+    # Dependencies and the wrapper only, not build outputs. A default-branch
+    # cache is readable from tags, dispatches and PRs.
+    - name: Restore Gradle cache
+      id: gradle-cache
+      if: ${{ inputs.gradle-cache == 'true' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.gradle/caches
+          ~/.gradle/wrapper
+        key: gradle-${{ runner.os }}-${{ inputs.java-version }}-${{ hashFiles('**/pnpm-lock.yaml') }}
+        restore-keys: |
+          gradle-${{ runner.os }}-${{ inputs.java-version }}-
+
+    - name: Setup Java
+      uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      with:
+        distribution: ${{ inputs.java-distribution }}
+        java-version: ${{ inputs.java-version }}
+
+    - name: Setup Android SDK
+      uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+      with:
+        # The action's default package list still includes legacy 'tools',
+        # which Google removed — the runners' cmdline-tools 20 sdkmanager
+        # exits 1 on it. Gradle installs build-tools/platforms itself.
+        packages: platform-tools

@@ -52,6 +52,7 @@ def main(argv=None):
     p.add_argument("manifest")
     p.add_argument("--forbidden", default="", help="regex; a matching line fails")
     p.add_argument("--require-no-backup", action="store_true")
+    p.add_argument("--package", default="", help="applicationId the manifest must declare")
     args = p.parse_args(argv)
 
     with open(args.manifest, "rb") as f:
@@ -70,6 +71,8 @@ def main(argv=None):
         return 1
 
     errors = []
+    if args.package and root.get("package") != args.package:
+        errors.append(f"package is {root.get('package')!r}, expected {args.package!r}")
     if args.forbidden:
         errors += check_forbidden(raw.decode("utf-8", "replace"), args.forbidden)
     if args.require_no_backup:

@@ -1,4 +1,4 @@
-"""verify-android-manifest action scripts and android-pr-build.yml's env step."""
+"""verify-android-manifest and android-build-setup scripts, and android-pr-build.yml's input check."""
 
 import os
 import subprocess
@@ -13,6 +13,7 @@ ACTION = os.path.join(ROOT, ".github/actions/verify-android-manifest")
 CHECK = os.path.join(ACTION, "check-manifest.py")
 DUMP = os.path.join(ACTION, "dump-manifest.sh")
 PR_BUILD = os.path.join(ROOT, ".github/workflows/android-pr-build.yml")
+EXPORT_ENV = os.path.join(ROOT, ".github/actions/android-build-setup/export-env.sh")
 
 NS = 'xmlns:android="http://schemas.android.com/apk/res/android"'
 NO_BACKUP = ('android:allowBackup="false" '
@@ -89,6 +90,12 @@ class CheckManifestTest(unittest.TestCase):
         r = self.run_check(manifest('android:allowBackup="true"'))
         self.assertEqual(r.returncode, 0, r.stdout)
 
+    def test_package_mismatch_fails(self):
+        self.assertEqual(self.run_check(manifest(), "--package", "com.example.app").returncode, 0)
+        r = self.run_check(manifest(), "--package", "com.example.other")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("package is 'com.example.app', expected 'com.example.other'", r.stdout)
+
     def test_not_xml_fails(self):
         r = self.run_check("E: AndroidManifest.xml (line=2)\n")
         self.assertEqual(r.returncode, 1)
@@ -137,9 +144,11 @@ class DumpManifestTest(unittest.TestCase):
             return f.read()
 
     def test_xml_is_used_as_is(self):
-        r = self.run_dump(self.touch("AndroidManifest.xml", "<manifest/>"))
+        path = self.touch("AndroidManifest.xml", "<manifest/>")
+        r = self.run_dump(path)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.dumped(), "<manifest/>")
+        with open(self.output) as f:
+            self.assertEqual(f.read().strip(), f"manifest={path}")
 
     def test_apk_uses_apkanalyzer(self):
         self.stub("apkanalyzer", 'test "$1 $2" = "manifest print" && echo "<manifest apk=\'$3\'/>"\n')
@@ -173,45 +182,62 @@ class DumpManifestTest(unittest.TestCase):
         self.assertIn("expected an .aab, .apk or .xml", r.stdout)
 
 
-class PrBuildEnvStepTest(unittest.TestCase):
-    """The 'Export build env' step, run out of android-pr-build.yml."""
+class ExportEnvTest(unittest.TestCase):
+    """android-build-setup's export-env.sh."""
+
+    def run_script(self, build_env):
+        with tempfile.NamedTemporaryFile("r", suffix=".env") as env_file:
+            env = {**os.environ, "BUILD_ENV": build_env, "GITHUB_ENV": env_file.name}
+            r = subprocess.run(["bash", EXPORT_ENV], env=env, capture_output=True, text=True)
+            return r, env_file.read()
+
+    def test_lines_are_exported(self):
+        r, out = self.run_script(textwrap.dedent("""\
+            APP_ENV=production
+
+            APP_URL=https://example.com/a=b
+        """))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(out.splitlines(), ["CI=true", "EXPO_NO_TELEMETRY=1",
+                                            "APP_ENV=production", "APP_URL=https://example.com/a=b"])
+
+    def test_empty_env_exports_defaults(self):
+        r, out = self.run_script("")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(out.splitlines(), ["CI=true", "EXPO_NO_TELEMETRY=1"])
+
+    def test_line_without_equals_fails_and_writes_nothing(self):
+        r, out = self.run_script("APP_ENV=production\nAPP_URL https://example.com")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("not KEY=VALUE", r.stdout)
+        self.assertEqual(out, "")
+
+    def test_reserved_key_fails(self):
+        for key in ("PATH", "NODE_OPTIONS", "GITHUB_TOKEN", "ANDROID_KEYSTORE_PATH", "BASH_ENV"):
+            r, _ = self.run_script(f"{key}=x")
+            self.assertEqual(r.returncode, 1, key)
+            self.assertIn(f"may not set {key}", r.stdout)
+
+
+class PrBuildArchitecturesTest(unittest.TestCase):
+    """android-pr-build.yml's 'Check architectures' step, run out of the file."""
 
     @classmethod
     def setUpClass(cls):
         with open(PR_BUILD) as f:
             steps = yaml.safe_load(f)["jobs"]["build"]["steps"]
-        cls.script = next(s["run"] for s in steps if s.get("name") == "Export build env")
+        cls.script = next(s["run"] for s in steps if s.get("name") == "Check architectures")
 
-    def run_step(self, build_env, architectures="arm64-v8a"):
-        with tempfile.NamedTemporaryFile("r", suffix=".env") as env_file:
-            env = {**os.environ, "BUILD_ENV": build_env, "ARCHITECTURES": architectures,
-                   "GITHUB_ENV": env_file.name}
-            r = subprocess.run(["bash", "-c", self.script], env=env, capture_output=True, text=True)
-            return r, env_file.read()
+    def run_step(self, architectures):
+        env = {**os.environ, "ARCHITECTURES": architectures}
+        return subprocess.run(["bash", "-c", self.script], env=env, capture_output=True, text=True)
 
-    def test_lines_are_exported(self):
-        r, out = self.run_step(textwrap.dedent("""\
-            APP_ENV=production
-
-            APP_URL=https://example.com/a=b
-        """))
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(out.splitlines(), ["CI=true", "EXPO_NO_TELEMETRY=1",
-                                            "APP_ENV=production", "APP_URL=https://example.com/a=b"])
-
-    def test_line_without_equals_fails(self):
-        r, _ = self.run_step("APP_ENV production")
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("not KEY=VALUE", r.stderr)
-
-    def test_reserved_key_fails(self):
-        for key in ("PATH", "NODE_OPTIONS", "GITHUB_TOKEN", "ANDROID_KEYSTORE_PATH", "BASH_ENV"):
-            r, _ = self.run_step(f"{key}=x")
-            self.assertEqual(r.returncode, 1, key)
-            self.assertIn(f"may not set {key}", r.stderr)
+    def test_abi_list_passes(self):
+        self.assertEqual(self.run_step("arm64-v8a").returncode, 0)
+        self.assertEqual(self.run_step("arm64-v8a,x86_64").returncode, 0)
 
     def test_bad_architectures_fail(self):
-        r, _ = self.run_step("", architectures="arm64-v8a; rm -rf /")
+        r = self.run_step("arm64-v8a; rm -rf /")
         self.assertEqual(r.returncode, 1)
         self.assertIn("comma-separated ABI list", r.stdout)
 

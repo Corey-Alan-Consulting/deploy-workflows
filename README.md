@@ -603,6 +603,10 @@ sideloaded device, also build a signed APK and turn off the Play upload:
       publish: false
 ```
 
+`env` takes non-secret `KEY=VALUE` lines (e.g. the variant selection) and
+exports them to prebuild and Gradle, the same way as `android-pr-build.yml`, so a
+PR build and the release build the same variant.
+
 The app's config plugin must sign the release build from the canonical env
 NAMEs above (`ANDROID_KEYSTORE_PATH`, set by this workflow, plus the
 password, alias and key password); Expo's generated project otherwise signs

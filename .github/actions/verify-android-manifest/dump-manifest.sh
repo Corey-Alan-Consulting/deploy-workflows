@@ -1,20 +1,19 @@
 #!/usr/bin/env bash
-# Writes the decoded manifest of $ARTIFACT to $RUNNER_TEMP and its path to
-# $GITHUB_OUTPUT (`manifest`). .aab: bundletool (pinned jar, checksum
-# verified); .apk: apkanalyzer; .xml: used as is.
+# Writes the path of $ARTIFACT's decoded manifest to $GITHUB_OUTPUT
+# (`manifest`). .aab: bundletool (pinned jar, checksum verified) into
+# $RUNNER_TEMP; .apk: apkanalyzer, likewise; .xml: used as is.
 set -euo pipefail
 
 if [ ! -f "$ARTIFACT" ]; then
   echo "::error::${ARTIFACT} not found"
   exit 1
 fi
-out="$(mktemp "$RUNNER_TEMP/manifest.XXXXXX")"
-
 case "$ARTIFACT" in
   *.xml)
-    cp "$ARTIFACT" "$out"
+    out="$ARTIFACT"
     ;;
   *.aab)
+    out="$(mktemp "$RUNNER_TEMP/manifest.XXXXXX")"
     jar="$RUNNER_TEMP/bundletool-${BUNDLETOOL_VERSION}.jar"
     if [ ! -f "$jar" ]; then
       curl -fsSL --retry 3 -o "$jar.part" \
@@ -25,6 +24,7 @@ case "$ARTIFACT" in
     java -jar "$jar" dump manifest --bundle "$ARTIFACT" > "$out"
     ;;
   *.apk)
+    out="$(mktemp "$RUNNER_TEMP/manifest.XXXXXX")"
     tool="$(command -v apkanalyzer || true)"
     if [ -z "$tool" ] && [ -n "${ANDROID_HOME:-}" ]; then
       tool="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/apkanalyzer' -type f 2>/dev/null | sort | tail -n 1)"

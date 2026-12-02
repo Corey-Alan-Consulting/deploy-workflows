@@ -48,6 +48,11 @@ on:
         required: false
         type: string
         default: ''
+      env:
+        description: 'Non-secret KEY=VALUE lines exported to prebuild and Gradle (e.g. the variant selection). One per line.'
+        required: false
+        type: string
+        default: ''
       prebuild-command:
         description: 'Generates the native android/ project before Gradle, run in app-directory (Expo CNG, e.g. "pnpm exec expo prebuild -p android --clean --no-install"). Empty = the app commits android/.'
         required: false
@@ -164,109 +169,20 @@ jobs:
         with:
           persist-credentials: false
 
-      # The signed release builds all ABIs, which exhausts the ~14 GB free on
-      # ubuntu-latest. Reclaim space by dropping preinstalled toolchains this job
-      # never touches.
-      - name: Free up disk space
-        working-directory: .
-        run: |
-          df -h /
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
-            /usr/local/share/boost /usr/share/swift /opt/hostedtoolcache/CodeQL
-          sudo docker image prune --all --force || true
-          df -h /
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-      - name: Setup Node.js
-      # zizmor: ignore[use-trusted-publishing]
-      # FALSE POSITIVE, and the token is the reason it looks like one: the
-      # NODE_AUTH_TOKEN below authenticates `pnpm install` of RESTRICTED
-      # first-party packages, not a publish. `npm publish` appears nowhere
-      # in this workflow - it ships to a store, not to a registry - and
-      # registry-url is set only so .npmrc exists for the read side.
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - name: Set up the build
+        id: setup
+        uses: $/.github/actions/android-build-setup
         with:
+          app-directory: ${{ inputs.app-directory }}
+          env: ${{ inputs.env }}
           node-version: ${{ inputs.node-version }}
-          package-manager-cache: false
-          registry-url: 'https://registry.npmjs.org'
-          scope: ${{ inputs.npm-scope }}
-          always-auth: true
-
-      # Retry: @prisma/engines postinstall fetches over the network and
-      # intermittently aborts; reinstall is idempotent under a frozen lockfile.
-      - name: Install dependencies
-        working-directory: .
-        shell: bash
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.npm-token }}
-        run: |
-          attempt=1
-          max=3
-          until pnpm install --frozen-lockfile; do
-            if [ "$attempt" -ge "$max" ]; then
-              echo "pnpm install failed after ${max} attempts"
-              exit 1
-            fi
-            echo "pnpm install failed (attempt ${attempt}/${max}), retrying in $((attempt * 15))s…"
-            sleep $((attempt * 15))
-            attempt=$((attempt + 1))
-          done
-
-      # Metro resolves workspace deps via their built "exports", so compile them
-      # first (topological; --if-present skips buildless packages).
-      - name: Build workspace deps
-        if: ${{ inputs.workspace-build-filter != '' }}
-        working-directory: .
-        shell: bash
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.npm-token }}
-          FILTER: ${{ inputs.workspace-build-filter }}
-        run: pnpm --filter "$FILTER" --if-present build
-
-      # Expo continuous native generation: android/ is not committed, so the
-      # native project is generated from app.config before Gradle runs. Env
-      # from the earlier steps (e.g. variant selection) is inherited.
-      - name: Generate native project
-        if: ${{ inputs.prebuild-command != '' }}
-        shell: bash
-        env:
-          PREBUILD_COMMAND: ${{ inputs.prebuild-command }}
-        run: |
-          set -euo pipefail
-          eval "$PREBUILD_COMMAND"
-          test -f android/gradlew
-
-      # Dependencies and the Gradle wrapper only (not build outputs): they are
-      # what a cold release spends most of its download time on, and they are
-      # safe to share across builds. Caches are written on the default branch
-      # by any run there and read by tag and dispatch runs too.
-      - name: Restore Gradle cache
-        id: gradle-cache
-        if: ${{ inputs.gradle-cache }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ inputs.java-version }}-${{ hashFiles('**/pnpm-lock.yaml') }}
-          restore-keys: |
-            gradle-${{ runner.os }}-${{ inputs.java-version }}-
-
-      - name: Setup Java
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: ${{ inputs.java-distribution }}
+          npm-scope: ${{ inputs.npm-scope }}
+          npm-token: ${{ secrets.npm-token }}
+          workspace-build-filter: ${{ inputs.workspace-build-filter }}
+          prebuild-command: ${{ inputs.prebuild-command }}
+          gradle-cache: ${{ inputs.gradle-cache }}
           java-version: ${{ inputs.java-version }}
-
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
-        with:
-          # The action's default package list still includes legacy 'tools',
-          # which Google removed — the runners' cmdline-tools 20 sdkmanager
-          # exits 1 on it. Gradle installs build-tools/platforms itself.
-          packages: platform-tools
+          java-distribution: ${{ inputs.java-distribution }}
 
       - name: Load signing secrets
         uses: bitwarden/sm-action@1238aae8fc64b212641190a9227c8a734ab1a793 # v3.0.1
@@ -303,16 +219,16 @@ jobs:
           cd android
           eval "$GRADLE_COMMAND"
 
-      # Saved once Gradle succeeds, even if a later check fails, so a re-run
+      # Saved before the checks below, so a re-run after a failed check
       # doesn't download every dependency again.
       - name: Save Gradle cache
-        if: ${{ always() && inputs.gradle-cache && steps.gradle.outcome == 'success' && steps.gradle-cache.outputs.cache-hit != 'true' }}
+        if: ${{ inputs.gradle-cache && steps.setup.outputs.gradle-cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
+          key: ${{ steps.setup.outputs.gradle-cache-key }}
 
       - name: Verify signing certificate
         if: ${{ inputs.expected-cert-sha256 != '' }}

@@ -13,6 +13,10 @@ inputs:
     description: 'Regex; any manifest line matching it fails (grep -E style). Empty = skip.'
     required: false
     default: ''
+  package-name:
+    description: 'applicationId the manifest must declare. Empty = skip.'
+    required: false
+    default: ''
   require-no-backup:
     description: 'Require allowBackup="false" plus the fullBackupContent and dataExtractionRules that withNoBackup sets'
     required: false
@@ -36,8 +40,9 @@ runs:
         MANIFEST: ${{ steps.dump.outputs.manifest }}
         FORBIDDEN: ${{ inputs.forbidden-permissions }}
         REQUIRE_NO_BACKUP: ${{ inputs.require-no-backup }}
+        PACKAGE_NAME: ${{ inputs.package-name }}
       run: |
         set -euo pipefail
-        args=("$MANIFEST" --forbidden "$FORBIDDEN")
+        args=("$MANIFEST" --forbidden "$FORBIDDEN" --package "$PACKAGE_NAME")
         [ "$REQUIRE_NO_BACKUP" != true ] || args+=(--require-no-backup)
         python3 "$GITHUB_ACTION_PATH/check-manifest.py" "${args[@]}"

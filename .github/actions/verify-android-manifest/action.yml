@@ -1,0 +1,43 @@
+name: Verify Android manifest
+description: >
+  Policy checks on the manifest an app actually ships: decoded from an AAB
+  (bundletool), an APK (apkanalyzer), or a merged AndroidManifest.xml.
+  Needs Java (setup-java) and, for an APK, the Android cmdline-tools
+  (setup-android).
+
+inputs:
+  artifact:
+    description: 'Path to an .aab, an .apk or a merged AndroidManifest.xml'
+    required: true
+  forbidden-permissions:
+    description: 'Regex; any manifest line matching it fails (grep -E style). Empty = skip.'
+    required: false
+    default: ''
+  require-no-backup:
+    description: 'Require allowBackup="false" plus the fullBackupContent and dataExtractionRules that withNoBackup sets'
+    required: false
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Decode the manifest
+      id: dump
+      shell: bash
+      env:
+        ARTIFACT: ${{ inputs.artifact }}
+        BUNDLETOOL_VERSION: 1.18.3
+        BUNDLETOOL_SHA256: a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29
+      run: bash "$GITHUB_ACTION_PATH/dump-manifest.sh"
+
+    - name: Check the manifest
+      shell: bash
+      env:
+        MANIFEST: ${{ steps.dump.outputs.manifest }}
+        FORBIDDEN: ${{ inputs.forbidden-permissions }}
+        REQUIRE_NO_BACKUP: ${{ inputs.require-no-backup }}
+      run: |
+        set -euo pipefail
+        args=("$MANIFEST" --forbidden "$FORBIDDEN")
+        [ "$REQUIRE_NO_BACKUP" != true ] || args+=(--require-no-backup)
+        python3 "$GITHUB_ACTION_PATH/check-manifest.py" "${args[@]}"

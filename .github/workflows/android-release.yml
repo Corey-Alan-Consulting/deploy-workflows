@@ -329,12 +329,12 @@ jobs:
         with:
           bundle: ${{ inputs.app-directory }}/${{ inputs.aab-path }}
 
-      - name: Verify merged manifest is policy-clean
+      - name: Locate merged manifest
+        id: manifest
         if: ${{ inputs.forbidden-manifest-permissions != '' }}
         shell: bash
         env:
           MANIFEST: ${{ inputs.merged-manifest-path }}
-          FORBIDDEN: ${{ inputs.forbidden-manifest-permissions }}
         run: |
           set -euo pipefail
           if [ -z "$MANIFEST" ]; then
@@ -349,18 +349,15 @@ jobs:
               exit 1
             fi
             MANIFEST=${matches[0]}
-          elif [ ! -f "$MANIFEST" ]; then
-            echo "::error::merged manifest not found at ${MANIFEST}"
-            exit 1
           fi
-          echo "checking ${MANIFEST}"
-          rc=0
-          grep -E "$FORBIDDEN" "$MANIFEST" || rc=$?
-          case "$rc" in
-            0) echo "::error::policy-sensitive permission leaked into the merged manifest"; exit 1 ;;
-            1) echo "merged manifest clean" ;;
-            *) echo "::error::grep failed (exit ${rc}) on ${MANIFEST}; check forbidden-manifest-permissions"; exit 1 ;;
-          esac
+          echo "path=${MANIFEST}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify merged manifest is policy-clean
+        if: ${{ inputs.forbidden-manifest-permissions != '' }}
+        uses: $/.github/actions/verify-android-manifest
+        with:
+          artifact: ${{ inputs.app-directory }}/${{ steps.manifest.outputs.path }}
+          forbidden-permissions: ${{ inputs.forbidden-manifest-permissions }}
 
       - name: Upload AAB artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

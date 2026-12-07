@@ -388,3 +388,19 @@ test('editorial says so when the response was truncated at max_tokens', async ()
     /max_tokens/
   );
 });
+
+test('editorial retries a truncated draft with a fresh, shorter request', async () => {
+  const requests = [];
+  const fetchImpl = async (_url, init) => {
+    requests.push(JSON.parse(init.body));
+    return requests.length === 1
+      ? { ok: true, json: async () => ({ content: [{ text: UNTERMINATED }], stop_reason: 'max_tokens' }) }
+      : { ok: true, json: async () => ({ content: [{ text: JSON.stringify(GOOD_ARTIFACT) }], stop_reason: 'end_turn' }) };
+  };
+
+  const artifact = await editorial({ token: 'sk-ant-oat01-k', prompt: 'p', fetchImpl });
+  assert.deepEqual(artifact, GOOD_ARTIFACT);
+  // The cut-off text is not replayed; the retry is a single user turn asking for less.
+  assert.equal(requests[1].messages.length, 1);
+  assert.match(requests[1].messages[0].content, /^p\n\n.*cut off/s);
+});

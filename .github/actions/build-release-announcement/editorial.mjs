@@ -6,7 +6,10 @@
 
 const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
 const MODEL = 'claude-sonnet-5';
-const MAX_TOKENS = 4096;
+// 4096 truncated coreyalan 0.16.1 (a three-batch security release) mid-JSON on both attempts.
+const MAX_TOKENS = 16000;
+const SHORTER =
+  '\n\nYour previous draft was too long and was cut off. Merge related entries into one, give each entry a title only unless a body adds something, and keep the whole artifact compact.';
 
 export function buildPrompt({
   productName,
@@ -33,6 +36,7 @@ Rules:
 - Merge duplicates that describe the same change from different packages.
 - "highlights" = the 1-5 most user-visible items, one line each.
 - "summary" = 1-3 sentences a subscriber actually wants to read.
+- Keep it compact: group related entries into one, and give a "body" of at most one sentence only when the title needs it.
 - title must be exactly "${productName} ${version}".
 - audience is "internal".
 
@@ -129,7 +133,7 @@ export async function draftArtifact({
   // with a raw newline killed the release announcement outright — which is how
   // Capturly 2.11.0 shipped without one. The very next attempt parsed fine.
   try {
-    return { text, artifact: parseModelJson(text), errors: [] };
+    return { text, artifact: parseModelJson(text), errors: [], truncated: false };
   } catch (err) {
     // A response cut off at max_tokens ends mid-string, and JSON.parse reports
     // that as an unterminated string — the same words a complete-but-malformed
@@ -139,7 +143,7 @@ export async function draftArtifact({
       body.stop_reason === 'max_tokens'
         ? `stop_reason=max_tokens: the draft hit the ${MAX_TOKENS}-token ceiling and stops mid-JSON (${err.message})`
         : `response was not valid JSON: ${err.message}`;
-    return { text, artifact: null, errors: [detail] };
+    return { text, artifact: null, errors: [detail], truncated: body.stop_reason === 'max_tokens' };
   }
 }
 
@@ -152,10 +156,10 @@ export async function editorial(opts) {
   let errors = first.errors.length > 0 ? first.errors : validateArtifact(first.artifact);
   if (errors.length === 0) return first.artifact;
 
-  const second = await draftArtifact({
-    ...opts,
-    feedback: { previous: first.text, errors },
-  });
+  // A cut-off draft can't be corrected in place, and repeating it truncates again: ask afresh for a shorter one.
+  const second = first.truncated
+    ? await draftArtifact({ ...opts, prompt: opts.prompt + SHORTER })
+    : await draftArtifact({ ...opts, feedback: { previous: first.text, errors } });
   errors = second.errors.length > 0 ? second.errors : validateArtifact(second.artifact);
   if (errors.length > 0) {
     throw new Error(`AI artifact failed validation after retry: ${errors.join('; ')}`);

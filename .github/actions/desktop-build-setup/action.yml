@@ -109,7 +109,7 @@ runs:
       # desktop BUILD toolchain; it publishes nothing to a package registry.
       # The repo's npm publishing path (release.yml) already uses Trusted
       # Publishing via OIDC, which is what this audit asks for.
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: ${{ inputs.node-version }}
         # No dependency cache: this workflow publishes release artifacts, and a

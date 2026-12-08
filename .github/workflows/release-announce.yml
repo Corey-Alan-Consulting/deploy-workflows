@@ -9,9 +9,9 @@ name: Release Announcement (build)
 # promote_to_production run for their service succeeds. The builder:
 #   1. resolves the released version: the `version` input (the promoted
 #      release, passed by Port) or else the newest app tag,
-#   2. takes the range base from the last SENT announcement for the release
-#      key's tenant (public feed; the previous release tag when that is
-#      unavailable),
+#   2. takes the range base from the highest SENT announcement for the
+#      release key's tenant (public feed; the previous release tag only when
+#      nothing was ever sent; a failed lookup fails the build),
 #   3. aggregates every CHANGELOG section in (base, version] of each package
 #      whose version moved, and skips cleanly when nothing reader-facing
 #      remains,

@@ -767,12 +767,18 @@ brand repo:
 - **`release-announce.yml` (build)** — dispatched by the brand's Port
   automation after its `promote_to_production` run succeeds. Announces the
   `version` input (the promoted release; blank = newest `tag_prefix` tag).
-  The range starts after the last SENT announcement for the release key's
-  tenant (`/api/v1/me` names it, the public feed holds its sends; the
-  previous release tag when either is down) and takes every CHANGELOG section in that span from each
-  package whose version moved. Dependency-update lines are dropped; when
-  nothing reader-facing remains the build skips cleanly with no draft and no
-  approval. Otherwise it waits for prod to be live
+  The range starts after the highest SENT announcement for the release key's
+  tenant (`/api/v1/me` names it, the public feed holds its sends) and takes
+  every CHANGELOG section in that span from each package whose version moved.
+  The base is never guessed: a failed lookup, a release missing from the
+  tags, or a base ref that does not resolve fails the build, and only an
+  empty send history falls back to the previous release tag. Dependency
+  chores (`chore(deps)`, `build(deps)`, Renovate rollups) are dropped;
+  `fix(deps)` stays for the editor. When nothing reader-facing remains the
+  build skips with a `::notice::`, no draft and no approval; an editor that
+  drops every entry also warns and lists them in the step summary. A
+  skipped release rolls into the next announcement, since the base stays at
+  the last send. Otherwise it waits for prod to be live
   (`health_mode: version | status | skip`), drafts the
   announcement via a keyless federated Anthropic editorial pass, upserts the
   draft on the coreyalan platform (the brand's `sk_live_*` release key

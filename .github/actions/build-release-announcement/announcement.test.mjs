@@ -4,11 +4,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { splitSections, extractEntries, sectionsInRange } from './changelog.mjs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { splitSections, extractEntries, sectionsInRange, compareVersions } from './changelog.mjs';
 import { aggregateChangelogs } from './aggregate.mjs';
 import { waitForWebLive, buildSurfaceMatrix } from './matrix.mjs';
 import {
@@ -505,8 +507,60 @@ test('a multi-version range carries every section after the base, and none at or
   ]);
 });
 
+test('a base ref that does not resolve throws instead of treating every package as new', () => {
+  const root = dispatchrRepo();
+  assert.throws(
+    () => aggregateChangelogs(root, { version: '0.4.18', baseRef: 'dispatchr-social@0.4.99' }),
+    /does not resolve/
+  );
+});
+
+test('a package added after the base counts as new with all its sections; others are unaffected', () => {
+  const root = tagRepo('v', [
+    ['0.1.0', { 'apps/web': ['web', '0.1.0', [['0.1.0', ['Launch.']]]] }],
+    [
+      '0.2.0',
+      {
+        'apps/web': ['web', '0.2.0', [['0.2.0', ['Add search.']], ['0.1.0', ['Launch.']]]],
+        'packages/maps': ['maps', '1.1.0', [['1.1.0', ['Add tiles.']], ['1.0.0', ['Add maps.']]]],
+      },
+    ],
+  ]);
+  const { packages } = aggregateChangelogs(root, { version: '0.2.0', baseRef: 'v0.1.0' });
+  assert.deepEqual(packages, [
+    { name: 'web', from: '0.1.0', version: '0.2.0', entries: ['Add search.'] },
+    { name: 'maps', from: null, version: '1.1.0', entries: ['Add tiles.', 'Add maps.'] },
+  ]);
+});
+
+test('a repo whose only package has no CHANGELOG.md throws: nothing moved is a builder bug', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ra-nocl-'));
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'x', version: '0.1.0' }));
+  assert.throws(() => aggregateChangelogs(root, { version: '0.1.0', baseRef: null }), /builder bug/);
+});
+
+test('a root without a changelog does not stop apps/web from aggregating', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ra-rootless-'));
+  mkdirSync(join(root, 'apps/web'), { recursive: true });
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'mono', version: '0.4.2' }));
+  writeFileSync(join(root, 'apps/web/package.json'), JSON.stringify({ name: '@dispatchr/web', version: '0.4.2' }));
+  writeFileSync(join(root, 'apps/web/CHANGELOG.md'), CHANGESETS_MD);
+  const { packages } = aggregateChangelogs(root, { version: '0.4.2', baseRef: null });
+  assert.deepEqual(packages.map(p => p.name), ['@dispatchr/web']);
+});
+
+test('a moved package at another version cannot stand in for the release section', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ra-norel-'));
+  mkdirSync(join(root, 'packages/ui'), { recursive: true });
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'app', version: '0.5.0' }));
+  writeFileSync(join(root, 'CHANGELOG.md'), changelog('app', [['0.4.0', ['Old.']]]));
+  writeFileSync(join(root, 'packages/ui/package.json'), JSON.stringify({ name: 'ui', version: '2.0.0' }));
+  writeFileSync(join(root, 'packages/ui/CHANGELOG.md'), changelog('ui', [['2.0.0', ['New button.']]]));
+  assert.throws(() => aggregateChangelogs(root, { version: '0.5.0', baseRef: null }), /builder bug/);
+});
+
 // The coreyalan API as the builder sees it: /api/v1/me names the release
-// key's tenant, the public feed returns its newest SENT announcement.
+// key's tenant, the public feed returns its SENT announcements by sentAt.
 const coreyalanApi = ({ me, feed }) => {
   const calls = [];
   const fetchImpl = async (url, init = {}) => {
@@ -518,7 +572,8 @@ const coreyalanApi = ({ me, feed }) => {
   };
   return { calls, fetchImpl };
 };
-const sentFeed = (source, version) => ({ source, announcements: version ? [{ version }] : [] });
+const sentFeed = (source, ...versions) => ({ source, announcements: versions.map(version => ({ version })) });
+const lastSentFrom = api => fetchLastSentVersion({ apiUrl: 'https://x', apiKey: 'sk_live_k', fetchImpl: api.fetchImpl });
 
 // gatherbee: 0.8.0 was sent, 0.8.1 never was, 0.8.2 is promoted now.
 const GB = [
@@ -534,95 +589,104 @@ test('a version whose announcement was never sent rolls into the next one', asyn
     ['0.8.1', { '.': gbAt('0.8.1', GB.slice(1)) }],
     ['0.8.2', { '.': gbAt('0.8.2', GB) }],
   ]);
-  const { calls, fetchImpl } = coreyalanApi({
-    me: { data: { source: 'gatherbee' } },
-    feed: sentFeed('gatherbee', '0.8.0'),
-  });
-  const lastSent = await fetchLastSentVersion({ apiUrl: 'https://x', apiKey: 'sk_live_k', fetchImpl });
+  const api = coreyalanApi({ me: { data: { source: 'gatherbee' } }, feed: sentFeed('gatherbee', '0.8.0') });
+  const lastSent = await lastSentFrom(api);
   const range = resolveRange({ target: '0.8.2', lastSent, versions: tagVersions(root, 'gatherbee@') });
   // The tenant comes from the release key, and the CDN-cached feed is busted.
-  assert.equal(calls[0].init.headers['x-api-key'], 'sk_live_k');
-  const feedUrl = new URL(calls[1].url);
+  assert.equal(api.calls[0].init.headers['x-api-key'], 'sk_live_k');
+  const feedUrl = new URL(api.calls[1].url);
   assert.equal(feedUrl.searchParams.get('source'), 'gatherbee');
+  assert.equal(feedUrl.searchParams.get('limit'), '50');
   assert.ok(feedUrl.searchParams.has('_'));
-  assert.equal(range.fallback, false);
   assert.equal(range.base, '0.8.0');
+  assert.equal(range.baseTag, '0.8.0');
   assert.deepEqual(range.versions, ['0.8.1', '0.8.2']);
-  const { packages } = aggregateChangelogs(root, { version: '0.8.2', baseRef: `gatherbee@${range.base}` });
+  const { packages } = aggregateChangelogs(root, { version: '0.8.2', baseRef: `gatherbee@${range.baseTag}` });
   assert.deepEqual(packages[0].entries, ['Fix sync.', 'Add swarm alerts.']);
 });
 
-const DEP_LINES = [
-  'Dependency update: chore(deps): update dependency next to v15.5.28 [security] ([#102](https://x/102)).',
-  'Dependency updates folded from Renovate [#530](https://x/530): next-intl 4.15.1.',
-  'fix(deps): update non-major dependencies',
-];
-
-test('a dependency-only release leaves nothing to announce, without failing', () => {
-  const LAUNCH = ['0.1.0', ['Launch the site.']];
-  const root = tagRepo('v', [
-    ['0.1.0', { '.': ['blue-sky', '0.1.0', [LAUNCH]] }],
-    ['0.1.1', { '.': ['blue-sky', '0.1.1', [['0.1.1', DEP_LINES], LAUNCH]] }],
-  ]);
-  const { packages, changed } = aggregateChangelogs(root, { version: '0.1.1', baseRef: 'v0.1.0' });
-  assert.deepEqual(changed.map(c => c.name), ['blue-sky']);
-  assert.deepEqual(packages, []);
+test('the highest sent version is the base, not the most recently sent one', async () => {
+  // A late send of an older draft lands first in a sentAt-ordered feed.
+  const api = coreyalanApi({ me: { data: { source: 'capturly' } }, feed: sentFeed('capturly', '2.9.0', '2.11.0', '2.10.0') });
+  assert.equal((await lastSentFrom(api)).version, '2.11.0');
+  const range = resolveRange({
+    target: '2.12.0',
+    lastSent: await lastSentFrom(api),
+    versions: ['2.9.0', '2.10.0', '2.11.0', '2.12.0'],
+  });
+  assert.deepEqual(range.versions, ['2.12.0']);
 });
 
-test('a /me or feed failure falls back to the previous release tag and says why', async () => {
-  const versions = ['0.15.0', '0.16.0', '0.16.1', '0.16.2'];
-  const rangeFor = async api => {
-    const lastSent = await fetchLastSentVersion({ apiUrl: 'https://x', apiKey: 'k', fetchImpl: api.fetchImpl });
-    return resolveRange({ target: '0.16.2', lastSent, versions });
-  };
+test('a /me or feed failure throws instead of guessing a base', async () => {
   const refused = () => {
     throw new Error('ECONNREFUSED');
   };
+  const badJson = () => ({ ok: true, json: async () => JSON.parse('<html>') });
   const me = { data: { source: 'coreyalan' } };
-
   const feed = sentFeed('coreyalan', '0.16.0');
-  const meDown = await rangeFor(coreyalanApi({ me: () => ({ ok: false, status: 401 }), feed }));
-  assert.equal(meDown.fallback, true);
-  assert.equal(meDown.base, '0.16.1');
-  assert.deepEqual(meDown.versions, ['0.16.2']);
-  assert.match(meDown.basis, /previous release tag.*\/api\/v1\/me.*HTTP 401/);
-
-  const meRefused = await rangeFor(coreyalanApi({ me: refused, feed }));
-  assert.match(meRefused.basis, /\/api\/v1\/me.*ECONNREFUSED/);
-
-  const noSource = await rangeFor(coreyalanApi({ me: { data: {} }, feed }));
-  assert.equal(noSource.fallback, true);
-  assert.match(noSource.basis, /no tenant source/);
-
-  const feedDown = await rangeFor(coreyalanApi({ me, feed: refused }));
-  assert.equal(feedDown.fallback, true);
-  assert.match(feedDown.basis, /feed unreachable.*ECONNREFUSED/);
-
-  const feedErroring = await rangeFor(coreyalanApi({ me, feed: () => ({ ok: false, status: 503 }) }));
-  assert.match(feedErroring.basis, /HTTP 503/);
+  const cases = [
+    [{ me: () => ({ ok: false, status: 401 }), feed }, /\/api\/v1\/me.*HTTP 401/],
+    [{ me: refused, feed }, /\/api\/v1\/me.*ECONNREFUSED/],
+    [{ me: badJson, feed }, /\/api\/v1\/me.*invalid JSON/],
+    [{ me: { data: {} }, feed }, /no tenant source/],
+    [{ me, feed: () => ({ ok: false, status: 503 }) }, /feed.*HTTP 503/],
+    [{ me, feed: refused }, /feed.*ECONNREFUSED/],
+    [{ me, feed: badJson }, /feed.*invalid JSON/],
+    [{ me, feed: { source: 'coreyalan' } }, /no announcements list/],
+    [{ me, feed: { announcements: [{ version: 'latest' }] } }, /non-semver/],
+  ];
+  for (const [api, message] of cases) {
+    await assert.rejects(lastSentFrom(coreyalanApi(api)), message);
+  }
 });
 
-test('an empty feed or a sent version with no tag also falls back to the previous tag', () => {
-  const versions = ['0.1.0', '0.1.1'];
-  const empty = resolveRange({ target: '0.1.1', lastSent: { version: null, note: 'none sent' }, versions });
-  assert.equal(empty.base, '0.1.0');
-  assert.equal(empty.fallback, true);
-  const untagged = resolveRange({ target: '0.1.1', lastSent: { version: '0.0.9', note: 'sent' }, versions });
-  assert.equal(untagged.base, '0.1.0');
-  assert.equal(untagged.fallback, true);
-  assert.match(untagged.basis, /0\.0\.9 has no release tag/);
-  const first = resolveRange({ target: '0.1.0', lastSent: { version: null, note: 'none' }, versions });
+test('an empty sent list is the first announcement: the base is the previous tag', async () => {
+  const lastSent = await lastSentFrom(coreyalanApi({ me: { data: { source: 'blue-sky' } }, feed: sentFeed('blue-sky') }));
+  assert.deepEqual(lastSent, { version: null, source: 'blue-sky' });
+  const range = resolveRange({ target: '0.1.1', lastSent, versions: ['0.1.0', '0.1.1'] });
+  assert.equal(range.base, '0.1.0');
+  assert.equal(range.baseTag, '0.1.0');
+  assert.deepEqual(range.versions, ['0.1.1']);
+  assert.match(range.basis, /first announcement for blue-sky, previous release tag/);
+  const first = resolveRange({ target: '0.1.0', lastSent, versions: ['0.1.0', '0.1.1'] });
   assert.equal(first.base, null);
   assert.deepEqual(first.versions, ['0.1.0']);
 });
 
+test('a last send with no tag bounds the span by its number and diffs from the tag below it', () => {
+  const lastSent = { version: '0.4.16', source: 'dispatchr' };
+  const range = resolveRange({ target: '0.4.18', lastSent, versions: ['0.4.15', '0.4.17', '0.4.18'] });
+  assert.equal(range.base, '0.4.16');
+  assert.equal(range.baseTag, '0.4.15');
+  assert.deepEqual(range.versions, ['0.4.17', '0.4.18']);
+  assert.match(range.basis, /0\.4\.16 is untagged, diffed from tag 0\.4\.15/);
+
+  // The app package's sections at or below the send stay out.
+  const root = dispatchrRepo();
+  const { packages } = aggregateChangelogs(root, {
+    version: '0.4.18',
+    baseRef: `dispatchr-social@${range.baseTag}`,
+    since: range.base,
+  });
+  assert.deepEqual(packages[0].entries, ['Fix push notifications on iOS.', 'Add saved searches.']);
+
+  assert.throws(
+    () => resolveRange({ target: '0.4.18', lastSent: { version: '0.4.10', source: 'd' }, versions: ['0.4.15', '0.4.18'] }),
+    /no release tag at or below/
+  );
+});
+
+test('a target missing from the tags, or no tags at all, throws', () => {
+  const lastSent = { version: null, source: 'x' };
+  assert.throws(() => resolveRange({ target: '0.2.0', lastSent, versions: [] }), /not among the 0 release tags/);
+  assert.throws(() => resolveRange({ target: '0.2.0', lastSent, versions: ['0.1.0'] }), /tag_prefix mismatch/);
+});
+
 test('a release at or below the last sent announcement is skipped, not re-announced', () => {
   const versions = ['0.4.17', '0.4.18'];
-  assert.match(
-    resolveRange({ target: '0.4.18', lastSent: { version: '0.4.18', note: 'sent' }, versions }).skip,
-    /already covered/
-  );
-  assert.ok('skip' in resolveRange({ target: '0.4.17', lastSent: { version: '0.4.18', note: 'sent' }, versions }));
+  const lastSent = { version: '0.4.18', source: 'dispatchr' };
+  assert.match(resolveRange({ target: '0.4.18', lastSent, versions }).skip, /already covered/);
+  assert.ok('skip' in resolveRange({ target: '0.4.17', lastSent, versions }));
 });
 
 test('tagVersions orders releases numerically, not lexically', () => {
@@ -631,4 +695,115 @@ test('tagVersions orders releases numerically, not lexically', () => {
     ['0.10.0', { '.': ['x', '0.10.0', [['0.10.0', ['b']]]] }],
   ]);
   assert.deepEqual(tagVersions(root, 'x@'), ['0.9.0', '0.10.0']);
+});
+
+test('tagVersions reads only its own prefix', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ra-tags-'));
+  git(root, 'init', '-q');
+  git(root, 'commit', '-q', '--allow-empty', '-m', 'init');
+  for (const tag of ['v0.1.0', 'v0.2.0', 'vendor-1.0.0', 'gatherbee@0.3.0', 'gatherbee-mobile@9.9.9']) {
+    git(root, 'tag', tag);
+  }
+  assert.deepEqual(tagVersions(root, 'v'), ['0.1.0', '0.2.0']);
+  assert.deepEqual(tagVersions(root, 'gatherbee@'), ['0.3.0']);
+});
+
+test('compareVersions orders prerelease identifiers numerically and ignores build metadata', () => {
+  assert.ok(compareVersions('1.0.0-rc.9', '1.0.0-rc.10') < 0);
+  assert.ok(compareVersions('1.0.0-rc.10', '1.0.0') < 0);
+  assert.ok(compareVersions('1.0.0-alpha', '1.0.0-alpha.1') < 0);
+  assert.ok(compareVersions('1.0.0-1', '1.0.0-alpha') < 0);
+  assert.equal(compareVersions('1.0.0+b', '1.0.0'), 0);
+  assert.equal(compareVersions('1.0.0-rc.1+b', '1.0.0-rc.1'), 0);
+});
+
+test('dependency chores are dropped; fix(deps) is left for the editor to judge', () => {
+  const LAUNCH = ['0.1.0', ['Launch the site.']];
+  const CHORES = [
+    'Dependency update: chore(deps): update dependency next to v15.5.28 [security] ([#102](https://x/102)).',
+    'Dependency updates folded from Renovate [#530](https://x/530): next-intl 4.15.1.',
+    'chore(deps): update actions/checkout digest',
+    'build(deps-dev): bump vitest',
+  ];
+  const FIX = 'fix(deps): update dependency next to v15.5.29 [security]';
+  const releaseWith = entries =>
+    tagRepo('v', [
+      ['0.1.0', { '.': ['blue-sky', '0.1.0', [LAUNCH]] }],
+      ['0.1.1', { '.': ['blue-sky', '0.1.1', [['0.1.1', entries], LAUNCH]] }],
+    ]);
+  const chores = aggregateChangelogs(releaseWith(CHORES), { version: '0.1.1', baseRef: 'v0.1.0' });
+  assert.deepEqual(chores.changed.map(c => c.name), ['blue-sky']);
+  assert.deepEqual(chores.packages, []);
+  const fix = aggregateChangelogs(releaseWith([...CHORES, FIX]), { version: '0.1.1', baseRef: 'v0.1.0' });
+  assert.deepEqual(fix.packages[0].entries, [FIX]);
+});
+
+// --- main.mjs output contract ------------------------------------------------
+
+const MAIN = join(dirname(fileURLToPath(import.meta.url)), 'main.mjs');
+
+const runMain = async ({ cwd, me, feed }) => {
+  const server = createServer((req, res) => {
+    const body = req.url.startsWith('/api/v1/me') ? me : feed;
+    res.writeHead(body.status ?? 200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(body.json ?? body));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const tmp = mkdtempSync(join(tmpdir(), 'ra-main-'));
+  const files = { GITHUB_OUTPUT: join(tmp, 'output'), GITHUB_STEP_SUMMARY: join(tmp, 'summary') };
+  for (const f of Object.values(files)) writeFileSync(f, '');
+  try {
+    const child = spawn(process.execPath, [MAIN], {
+      cwd,
+      env: {
+        PATH: process.env.PATH,
+        VERSION: '0.8.2',
+        TAG_PREFIX: 'gatherbee@',
+        PRODUCT_NAME: 'GatherBee',
+        PRODUCT_DESCRIPTION: 'a beekeeping app',
+        GITHUB_REPOSITORY: 'o/r',
+        COREYALAN_API_URL: `http://127.0.0.1:${server.address().port}`,
+        COREYALAN_RELEASE_API_KEY: 'sk_live_k',
+        HEALTH_MODE: 'skip',
+        ...files,
+      },
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', d => (stdout += d));
+    child.stderr.on('data', d => (stderr += d));
+    const code = await new Promise(resolve => child.on('close', resolve));
+    return { code, stdout, stderr, output: readFileSync(files.GITHUB_OUTPUT, 'utf8') };
+  } finally {
+    server.close();
+  }
+};
+
+const gatherbeeRepo = () =>
+  tagRepo('gatherbee@', [
+    ['0.8.1', { '.': gbAt('0.8.1', GB.slice(1)) }],
+    ['0.8.2', { '.': gbAt('0.8.2', GB) }],
+  ]);
+
+test('main.mjs exits 0 with a skip_reason and no draft when the release was already sent', async () => {
+  const run = await runMain({
+    cwd: gatherbeeRepo(),
+    me: { data: { source: 'gatherbee' } },
+    feed: sentFeed('gatherbee', '0.8.2'),
+  });
+  assert.equal(run.code, 0, run.stderr);
+  assert.match(run.output, /^skip_reason=0\.8\.2 is already covered/m);
+  assert.doesNotMatch(run.output, /announcement_id=/);
+  assert.match(run.stdout, /::notice::Skipping announcement for 0\.8\.2/);
+});
+
+test('main.mjs fails loudly with no outputs when the feed is down', async () => {
+  const run = await runMain({
+    cwd: gatherbeeRepo(),
+    me: { data: { source: 'gatherbee' } },
+    feed: { status: 503, json: { error: 'down' } },
+  });
+  assert.notEqual(run.code, 0);
+  assert.match(run.stderr, /announcement feed \(gatherbee\) returned HTTP 503/);
+  assert.equal(run.output, '');
 });

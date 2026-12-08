@@ -23,7 +23,9 @@
 // Exit codes are load-bearing: any failure must fail the workflow loudly —
 // a silently skipped announcement is how the old system rotted. A deliberate
 // skip (nothing reader-facing, or already announced) exits 0 with no
-// announcement_id output and says why in the step summary.
+// announcement_id output, a ::notice:: and the reason in the step summary.
+// A skipped release is not lost: the range base stays at the last SENT
+// announcement, so it rolls into the next one.
 
 import { appendFileSync } from 'node:fs';
 import { aggregateChangelogs } from './aggregate.mjs';
@@ -53,12 +55,14 @@ const tagPrefix = env('TAG_PREFIX');
 const output = line => process.env.GITHUB_OUTPUT && appendFileSync(process.env.GITHUB_OUTPUT, `${line}\n`);
 const summarize = md => process.env.GITHUB_STEP_SUMMARY && appendFileSync(process.env.GITHUB_STEP_SUMMARY, md);
 
-const skip = (reason, rangeText = '') => {
-  console.log(`Skipping announcement for ${version}: ${reason}`);
-  output(`skip_reason=${reason.replace(/\n/g, ' ')}`);
+const skip = (reason, rangeText = '', detail = '') => {
+  const oneLine = reason.replace(/\n/g, ' ');
+  console.log(`::notice::Skipping announcement for ${version}: ${oneLine}`);
+  output(`skip_reason=${oneLine}`);
   summarize(
     `## Release announcement — ${productName} ${version}\n\nSkipped: ${reason}\n` +
-      (rangeText ? `\nRange: ${rangeText}\n` : '')
+      (rangeText ? `\nRange: ${rangeText}\n` : '') +
+      detail
   );
   process.exit(0);
 };
@@ -68,11 +72,11 @@ console.log(`Building release announcement for ${productName} ${version}`);
 const lastSent = await fetchLastSentVersion({ apiUrl, apiKey: releaseKey });
 const range = resolveRange({ target: version, lastSent, versions: tagVersions(process.cwd(), tagPrefix) });
 if ('skip' in range) skip(range.skip);
-if (range.fallback) console.log(`::warning::Range base is the ${range.basis}`);
 
 const { packages, changed } = aggregateChangelogs(process.cwd(), {
   version,
-  baseRef: range.base === null ? null : `${tagPrefix}${range.base}`,
+  baseRef: range.baseTag === null ? null : `${tagPrefix}${range.baseTag}`,
+  since: range.base === range.baseTag ? null : range.base,
 });
 const rangeText = describeRange(range, changed);
 console.log(`Range: ${rangeText}`);
@@ -106,16 +110,37 @@ const promptArgs = {
   surfaces,
   changelogUrl,
 };
+// The editor's empty verdict drops real entries, so it is a judgment call a
+// human should be able to check: warn and list what was dropped.
+const droppedEntries = () =>
+  '\n### Entries the editor dropped\n\n' +
+  packages
+    .map(p => `**${p.name}** ${p.from ?? 'new'}→${p.version}\n\n${p.entries.map(e => `- ${e}`).join('\n')}\n`)
+    .join('\n');
 const draft = async prompt => {
   const artifact = await editorial({ ...anthropicAuth(), prompt });
-  if (isEmptyArtifact(artifact)) skip('the editor found nothing reader-facing in the range', rangeText);
+  if (isEmptyArtifact(artifact)) {
+    console.log(
+      `::warning::The editor dropped all ${packages.reduce((n, p) => n + p.entries.length, 0)} entries ` +
+        'as not reader-facing; they roll into the next announcement. Check the call in the step summary.'
+    );
+    skip('the editor found nothing reader-facing in the range', rangeText, droppedEntries());
+  }
   return artifact;
 };
 const artifact = await draft(buildPrompt(promptArgs));
 
 // Rollup: supersede the unsent drafts of every other release in the range.
-// The server only touches DRAFT rows and caps the list at 10.
-const supersedes = range.versions.filter(v => v !== version).slice(-10);
+// The server only touches DRAFT rows and caps each upsert's list at 10, so
+// the newest batch rides the main upsert and older ones re-post the same
+// content after it.
+const SUPERSEDE_CAP = 10;
+const others = range.versions.filter(v => v !== version);
+const supersedeBatches = [];
+for (let end = others.length; end > 0; end -= SUPERSEDE_CAP) {
+  supersedeBatches.push(others.slice(Math.max(0, end - SUPERSEDE_CAP), end));
+}
+const [supersedes = [], ...olderSupersedes] = supersedeBatches;
 
 // Idempotency scope: replays of THIS workflow run reuse the key, while a
 // regeneration (new run, same version) gets a fresh one — the editorial
@@ -125,7 +150,7 @@ const runScope = process.env.GITHUB_RUN_ID
   ? `-${process.env.GITHUB_RUN_ID}.${process.env.GITHUB_RUN_ATTEMPT ?? 1}`
   : '';
 
-const upsert = async (content, idempotencySuffix = '') => {
+const upsert = async (content, idempotencySuffix = '', batch = supersedes) => {
   const res = await fetch(`${apiUrl}/api/v1/release-announcements`, {
     method: 'POST',
     headers: {
@@ -133,7 +158,7 @@ const upsert = async (content, idempotencySuffix = '') => {
       'x-api-key': releaseKey,
       'idempotency-key': `release-announce-${version}${runScope}${idempotencySuffix}`,
     },
-    body: JSON.stringify({ version, content, surfaces, supersedes }),
+    body: JSON.stringify({ version, content, surfaces, supersedes: batch }),
   });
   return { status: res.status, body: await res.json().catch(() => ({})) };
 };
@@ -142,15 +167,16 @@ const upsert = async (content, idempotencySuffix = '') => {
 // the top-level `details` path is kept for any server that returns it flat.
 const validationErrors = (body) => body?.error?.details?.errors ?? body?.details?.errors;
 
+let accepted = artifact;
 let result = await upsert(artifact);
 if (result.status === 400 && validationErrors(result.body)) {
   // Server-side schema is the hard gate; give the model its errors once.
   console.warn('Server rejected artifact, retrying editorial with feedback…');
-  const retried = await draft(
+  accepted = await draft(
     buildPrompt(promptArgs) +
       `\n\nA previous attempt failed server validation with:\n${JSON.stringify(validationErrors(result.body))}`
   );
-  result = await upsert(retried, '-retry');
+  result = await upsert(accepted, '-retry');
 }
 
 // A late duplicate dispatch, or a re-run after the send: nothing went wrong.
@@ -164,7 +190,17 @@ if (result.status !== 200) {
   );
 }
 
-const { summary, superseded } = result.body.data;
+const { summary } = result.body.data;
+const superseded = [...result.body.data.superseded];
+for (const [i, batch] of olderSupersedes.entries()) {
+  const more = await upsert(accepted, `-supersede-${i + 1}`, batch);
+  if (more.status !== 200) {
+    throw new Error(
+      `Supersede batch ${batch.join(', ')} failed: HTTP ${more.status} ${JSON.stringify(more.body).slice(0, 500)}`
+    );
+  }
+  superseded.push(...more.body.data.superseded);
+}
 console.log(`Draft ${summary.id} created (superseded: ${superseded.join(', ') || 'none'}).`);
 
 output(`announcement_id=${summary.id}`);
@@ -174,7 +210,7 @@ summarize(
   `## Release announcement draft — ${productName} ${summary.version}\n\n` +
     `Announcement \`${summary.id}\` (supersedes: ${superseded.join(', ') || 'none'})\n\n` +
     `Range: ${rangeText}\n\n` +
-    `**${artifact.title}** — ${artifact.summary}\n\n` +
+    `**${accepted.title}** — ${accepted.summary}\n\n` +
     surfaces.map(s => `- ${s.name}: ${s.status}`).join('\n') +
     '\n\nApprove the send in Port (Announce Release run).\n'
 );

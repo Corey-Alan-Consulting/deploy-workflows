@@ -13,11 +13,12 @@ const VERSION_HEADING = new RegExp(`^## (${SEMVER_PATTERN})\\s*$`);
 // nothing a human needs; Renovate's "Dependency update: chore(deps): …"
 // changesets and hand-folded "Dependency updates folded from Renovate …"
 // are internal upkeep the editor used to pad otherwise-empty releases with.
+// fix(deps) stays: those carry security fixes, so the editor judges them.
 const BOILERPLATE = [
   /^updated dependencies\b/i,
   /^@?[\w/.-]+@\d+\.\d+\.\d+$/,
   /^dependency updates?\b/i,
-  /^(?:chore|fix|build)\(deps(?:-dev)?\)/i,
+  /^(?:chore|build)\(deps(?:-dev)?\)/i,
 ];
 
 /** Split a CHANGELOG.md into { version -> raw section body }. */
@@ -78,9 +79,26 @@ export function extractEntries(sectionBody) {
     .filter(e => !/^\[?[0-9a-f]{7,40}\]?$/.test(e));
 }
 
+// Build metadata (+…) never affects order (semver §10).
 const parseVersion = v => {
-  const [core, pre = null] = v.split(/[-+]/, 2);
-  return { nums: core.split('.').map(Number), pre };
+  const [, core, pre] = v.split('+', 1)[0].match(/^([^-]*)(?:-(.*))?$/);
+  return { nums: core.split('.').map(Number), pre: pre === undefined ? null : pre.split('.') };
+};
+
+const NUMERIC = /^\d+$/;
+
+// Semver §11: identifiers left to right, numeric ones numerically and below
+// alphanumeric ones; a shorter prefix sorts first.
+const comparePre = (a, b) => {
+  for (let i = 0; i < Math.min(a.length, b.length); i++) {
+    const [x, y] = [a[i], b[i]];
+    if (x === y) continue;
+    const [nx, ny] = [NUMERIC.test(x), NUMERIC.test(y)];
+    if (nx && ny) return Number(x) - Number(y);
+    if (nx !== ny) return nx ? -1 : 1;
+    return x < y ? -1 : 1;
+  }
+  return a.length - b.length;
 };
 
 /** Semver order: numeric x.y.z, then a prerelease sorts before its release. */
@@ -90,10 +108,8 @@ export function compareVersions(a, b) {
   for (let i = 0; i < 3; i++) {
     if (pa.nums[i] !== pb.nums[i]) return pa.nums[i] - pb.nums[i];
   }
-  if (pa.pre === pb.pre) return 0;
-  if (pa.pre === null) return 1;
-  if (pb.pre === null) return -1;
-  return pa.pre < pb.pre ? -1 : 1;
+  if (pa.pre === null || pb.pre === null) return (pa.pre === null) - (pb.pre === null);
+  return comparePre(pa.pre, pb.pre);
 }
 
 /** `v` in (from, to]; `from` null means no lower bound. */

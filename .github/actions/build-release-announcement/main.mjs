@@ -76,7 +76,6 @@ if ('skip' in range) skip(range.skip);
 const { packages, changed } = aggregateChangelogs(process.cwd(), {
   version,
   baseRef: range.baseTag === null ? null : `${tagPrefix}${range.baseTag}`,
-  since: range.base === range.baseTag ? null : range.base,
 });
 const rangeText = describeRange(range, changed);
 console.log(`Range: ${rangeText}`);

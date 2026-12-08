@@ -12,7 +12,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, posix } from 'node:path';
-import { compareVersions, sectionsInRange } from './changelog.mjs';
+import { sectionsInRange } from './changelog.mjs';
 
 const WORKSPACE_GLOBS = ['apps', 'packages'];
 
@@ -56,16 +56,12 @@ const packageDirs = repoRoot => {
   return dirs;
 };
 
-const later = (a, b) => (a === null ? b : b === null ? a : compareVersions(a, b) >= 0 ? a : b);
 
 /**
  * @param {string} repoRoot checkout of the release tag, with its tags fetched
- * @param {{ version: string, baseRef: string | null, since?: string | null }} range
- *        the release version; the git ref to diff package versions from (null
- *        when there is none: every package counts as new); and `since`, the
- *        last announced app version when it is newer than `baseRef` (an
- *        untagged send). Packages released in lockstep with the app (version
- *        equal to the release) take no section at or below it.
+ * @param {{ version: string, baseRef: string | null }} range
+ *        the release version, and the git ref to diff package versions from
+ *        (null when there is none: every package counts as new).
  * @returns {{
  *   packages: Array<{name: string, from: string | null, version: string, entries: string[]}>,
  *   changed: Array<{name: string, from: string | null, version: string}>,
@@ -76,7 +72,7 @@ const later = (a, b) => (a === null ? b : b === null ? a : compareVersions(a, b)
  *         section for it: a real release always moves the app package and
  *         writes its changelog, so either is a pipeline bug, not "no changes".
  */
-export function aggregateChangelogs(repoRoot, { version, baseRef, since = null }) {
+export function aggregateChangelogs(repoRoot, { version, baseRef }) {
   if (baseRef) verifyRef(repoRoot, baseRef);
   const packages = [];
   const changed = [];
@@ -92,12 +88,11 @@ export function aggregateChangelogs(repoRoot, { version, baseRef, since = null }
     if (atBase === pkg.version) continue;
 
     const name = pkg.name ?? (dir === '.' ? 'root' : dir);
-    const from = pkg.version === version ? later(atBase, since) : atBase;
-    changed.push({ name, from, version: pkg.version });
-    const sections = sectionsInRange(readFileSync(changelogPath, 'utf8'), from, pkg.version);
+    changed.push({ name, from: atBase, version: pkg.version });
+    const sections = sectionsInRange(readFileSync(changelogPath, 'utf8'), atBase, pkg.version);
     if (pkg.version === version && sections.some(s => s.version === version)) released = true;
     const entries = sections.flatMap(s => s.entries);
-    if (entries.length > 0) packages.push({ name, from, version: pkg.version, entries });
+    if (entries.length > 0) packages.push({ name, from: atBase, version: pkg.version, entries });
   }
 
   if (changed.length === 0) {

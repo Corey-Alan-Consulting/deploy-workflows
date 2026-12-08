@@ -85,7 +85,7 @@ export function tagVersions(repoRoot, prefix) {
  * @returns {{ skip: string } | { base: string | null, baseTag: string | null, basis: string, versions: string[] }}
  *          `versions` = the releases in (base, target], ascending; `baseTag` =
  *          the newest tagged version at or below `base`, the ref to diff from
- * @throws when the target is not tagged, or the last send has no tag at or below it
+ * @throws when the target is not tagged, or the last sent version has no tag
  */
 export function resolveRange({ target, lastSent, versions }) {
   if (!versions.includes(target)) {
@@ -109,14 +109,15 @@ export function resolveRange({ target, lastSent, versions }) {
   if (compareVersions(sent, target) >= 0) {
     return { skip: `${target} is already covered: the last sent announcement is ${sent}` };
   }
-  const baseTag = versions.filter(v => compareVersions(v, sent) <= 0).at(-1);
-  if (baseTag === undefined) throw new Error(`last sent ${sent} has no release tag at or below it to diff from`);
+  // Every announcement is built from a release tag. Without the sent tag there
+  // is no tree to diff package versions from, and a guess re-announces or drops.
+  if (!versions.includes(sent)) {
+    throw new Error(`last sent ${sent} has no release tag in the checkout to diff from`);
+  }
   return {
     base: sent,
-    baseTag,
-    basis:
-      `last sent announcement (${lastSent.source})` +
-      (baseTag === sent ? '' : `; ${sent} is untagged, diffed from tag ${baseTag}`),
+    baseTag: sent,
+    basis: `last sent announcement (${lastSent.source})`,
     versions: span(sent),
   };
 }

@@ -653,26 +653,10 @@ test('an empty sent list is the first announcement: the base is the previous tag
   assert.deepEqual(first.versions, ['0.1.0']);
 });
 
-test('a last send with no tag bounds the span by its number and diffs from the tag below it', () => {
-  const lastSent = { version: '0.4.16', source: 'dispatchr' };
-  const range = resolveRange({ target: '0.4.18', lastSent, versions: ['0.4.15', '0.4.17', '0.4.18'] });
-  assert.equal(range.base, '0.4.16');
-  assert.equal(range.baseTag, '0.4.15');
-  assert.deepEqual(range.versions, ['0.4.17', '0.4.18']);
-  assert.match(range.basis, /0\.4\.16 is untagged, diffed from tag 0\.4\.15/);
-
-  // The app package's sections at or below the send stay out.
-  const root = dispatchrRepo();
-  const { packages } = aggregateChangelogs(root, {
-    version: '0.4.18',
-    baseRef: `dispatchr-social@${range.baseTag}`,
-    since: range.base,
-  });
-  assert.deepEqual(packages[0].entries, ['Fix push notifications on iOS.', 'Add saved searches.']);
-
+test('a last sent version with no release tag throws rather than guessing a base', () => {
   assert.throws(
-    () => resolveRange({ target: '0.4.18', lastSent: { version: '0.4.10', source: 'd' }, versions: ['0.4.15', '0.4.18'] }),
-    /no release tag at or below/
+    () => resolveRange({ target: '0.4.18', lastSent: { version: '0.4.16', source: 'dispatchr' }, versions: ['0.4.15', '0.4.17', '0.4.18'] }),
+    /last sent 0\.4\.16 has no release tag/
   );
 });
 

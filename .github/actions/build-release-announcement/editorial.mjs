@@ -15,6 +15,7 @@ export function buildPrompt({
   productName,
   productDescription,
   version,
+  releases = [version],
   packages,
   surfaces,
   changelogUrl,
@@ -28,10 +29,12 @@ export function buildPrompt({
     : '';
   return `You are the release-notes editor for ${productName}, ${productDescription}.
 Turn the raw changelog entries below into a release announcement artifact.
+It covers every release since the last announcement: ${releases.join(', ')}.
 
 Rules:
 - Classify every reader-relevant entry as added (new capability), improved, or fixed.
 - DROP internal-only noise entirely: CI/workflow changes, dependency bumps, refactors, test-only changes, release chores.
+- If nothing reader-relevant remains, return all three sections as empty arrays. Never pad them with internal items; an empty artifact means no announcement is sent.
 - Rewrite each entry benefit-first and plain-language; keep technical precision, drop commit jargon and package names.
 - Merge duplicates that describe the same change from different packages.
 - "highlights" = the 1-5 most user-visible items, one line each.
@@ -60,6 +63,8 @@ Raw changelog entries:
 ${raw}`;
 }
 
+const SECTION_KEYS = ['added', 'improved', 'fixed'];
+
 /** Structural pre-flight so obviously-broken output never leaves the runner. */
 export function validateArtifact(artifact) {
   const errors = [];
@@ -72,24 +77,27 @@ export function validateArtifact(artifact) {
   if (typeof sections !== 'object' || sections === null) {
     errors.push('sections missing');
   } else {
-    let total = 0;
-    for (const key of ['added', 'improved', 'fixed']) {
+    for (const key of SECTION_KEYS) {
       const list = sections[key];
       if (!Array.isArray(list)) {
         errors.push(`sections.${key} not an array`);
         continue;
       }
-      total += list.length;
       for (const entry of list) {
         if (typeof entry?.title !== 'string' || entry.title.length === 0) {
           errors.push(`sections.${key} entry without title`);
         }
       }
     }
-    if (total === 0) errors.push('sections are empty');
   }
   return errors;
 }
+
+/** The editor found nothing reader-facing: skip, never send. Empty sections
+ *  are not a validation error, because retrying them pressured the model into
+ *  padding the release with internal items. */
+export const isEmptyArtifact = artifact =>
+  SECTION_KEYS.every(key => artifact.sections[key].length === 0);
 
 export function parseModelJson(text) {
   // Models occasionally fence the JSON despite instructions; unwrap it.

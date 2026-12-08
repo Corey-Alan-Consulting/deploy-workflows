@@ -765,14 +765,20 @@ changelog). Two reusable workflows, both consumed by thin callers in each
 brand repo:
 
 - **`release-announce.yml` (build)** — dispatched by the brand's Port
-  automation after its `promote_to_production` run succeeds. Resolves the
-  released version from the newest `tag_prefix` tag, waits for prod to be
-  live (`health_mode: version | status | skip`), aggregates every workspace
-  package's CHANGELOG section (hard-fails if the union is empty), drafts the
+  automation after its `promote_to_production` run succeeds. Announces the
+  `version` input (the promoted release; blank = newest `tag_prefix` tag).
+  The range starts after the last SENT announcement for `source` (read from
+  the public feed; the previous release tag when the feed is down or
+  `source` is blank) and takes every CHANGELOG section in that span from each
+  package whose version moved. Dependency-update lines are dropped; when
+  nothing reader-facing remains the build skips cleanly with no draft and no
+  approval. Otherwise it waits for prod to be live
+  (`health_mode: version | status | skip`), drafts the
   announcement via a keyless federated Anthropic editorial pass, upserts the
   draft on the coreyalan platform (the brand's `sk_live_*` release key
   selects the tenant), and opens the `announce_release` Port approval run as
-  platform-admin@ (SoD: the approver cannot be the executor). Duplicate
+  platform-admin@ with the range on the card (`release_range`; SoD: the
+  approver cannot be the executor). Duplicate
   protection: only one approval run opens per announcement, and a build that
   arrives after the send exits cleanly on `ALREADY_SENT`.
 - **`release-announce-send.yml` (send)** — dispatched by Port when a human

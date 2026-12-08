@@ -8,8 +8,15 @@ const VERSION_HEADING = /^## (\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)\s*$/;
 
 // Bullets that carry no reader-facing information. "Updated dependencies"
 // blocks are changesets' fixed-group bookkeeping; bare version bumps say
-// nothing a human needs.
-const BOILERPLATE = [/^updated dependencies\b/i, /^@?[\w/.-]+@\d+\.\d+\.\d+$/];
+// nothing a human needs; Renovate's "Dependency update: chore(deps): …"
+// changesets and hand-folded "Dependency updates folded from Renovate …"
+// are internal upkeep the editor used to pad otherwise-empty releases with.
+const BOILERPLATE = [
+  /^updated dependencies\b/i,
+  /^@?[\w/.-]+@\d+\.\d+\.\d+$/,
+  /^dependency updates?\b/i,
+  /^(?:chore|fix|build)\(deps(?:-dev)?\)/i,
+];
 
 /** Split a CHANGELOG.md into { version -> raw section body }. */
 export function splitSections(markdown) {
@@ -69,9 +76,33 @@ export function extractEntries(sectionBody) {
     .filter(e => !/^\[?[0-9a-f]{7,40}\]?$/.test(e));
 }
 
-/** Entries for one package's CHANGELOG at a specific version. */
-export function entriesForVersion(markdown, version) {
-  const section = splitSections(markdown).get(version);
-  if (section === undefined) return null; // package didn't release this version
-  return extractEntries(section);
+const parseVersion = v => {
+  const [core, pre = null] = v.split(/[-+]/, 2);
+  return { nums: core.split('.').map(Number), pre };
+};
+
+/** Semver order: numeric x.y.z, then a prerelease sorts before its release. */
+export function compareVersions(a, b) {
+  const pa = parseVersion(a);
+  const pb = parseVersion(b);
+  for (let i = 0; i < 3; i++) {
+    if (pa.nums[i] !== pb.nums[i]) return pa.nums[i] - pb.nums[i];
+  }
+  if (pa.pre === pb.pre) return 0;
+  if (pa.pre === null) return 1;
+  if (pb.pre === null) return -1;
+  return pa.pre < pb.pre ? -1 : 1;
+}
+
+/**
+ * Every section in (from, to], newest first, as { version, entries }.
+ * `from` null means the package is new: every section up to `to`.
+ */
+export function sectionsInRange(markdown, from, to) {
+  return [...splitSections(markdown)]
+    .filter(
+      ([v]) => compareVersions(v, to) <= 0 && (from === null || compareVersions(v, from) > 0)
+    )
+    .sort(([a], [b]) => compareVersions(b, a))
+    .map(([version, body]) => ({ version, entries: extractEntries(body) }));
 }

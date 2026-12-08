@@ -2,6 +2,9 @@
 // Release-announcement builder entrypoint (multi-brand). Run from a checkout
 // of the release tag with env:
 //   VERSION                     released app version (e.g. 0.4.2)
+//   TAG_PREFIX                  app release tag prefix (e.g. gatherbee@)
+//   ANNOUNCE_SOURCE             optional tenant source key; the public feed's
+//                               last SENT version for it is the range base
 //   PRODUCT_NAME                brand name for the title/prompt (e.g. Dispatchr)
 //   PRODUCT_DESCRIPTION         one clause for the prompt (e.g. "a social
 //                               dispatching platform")
@@ -19,12 +22,15 @@
 //   GITHUB_OUTPUT / GITHUB_STEP_SUMMARY  standard Actions files
 //
 // Exit codes are load-bearing: any failure must fail the workflow loudly —
-// a silently skipped announcement is how the old system rotted.
+// a silently skipped announcement is how the old system rotted. A deliberate
+// skip (nothing reader-facing, or already announced) exits 0 with no
+// announcement_id output and says why in the step summary.
 
 import { appendFileSync } from 'node:fs';
 import { aggregateChangelogs } from './aggregate.mjs';
 import { waitForWebLive, buildSurfaceMatrix } from './matrix.mjs';
-import { buildPrompt, editorial } from './editorial.mjs';
+import { buildPrompt, editorial, isEmptyArtifact } from './editorial.mjs';
+import { fetchLastSentVersion, tagVersions, resolveRange, describeRange } from './range.mjs';
 
 const env = name => {
   const v = process.env[name];
@@ -43,7 +49,42 @@ const releaseKey = env('COREYALAN_RELEASE_API_KEY');
 const changelogUrl = process.env.CHANGELOG_URL || undefined;
 const channels = process.env.CHANNELS_JSON ? JSON.parse(process.env.CHANNELS_JSON) : [];
 
+const tagPrefix = env('TAG_PREFIX');
+const source = process.env.ANNOUNCE_SOURCE || '';
+
+const output = line => process.env.GITHUB_OUTPUT && appendFileSync(process.env.GITHUB_OUTPUT, `${line}\n`);
+const summarize = md => process.env.GITHUB_STEP_SUMMARY && appendFileSync(process.env.GITHUB_STEP_SUMMARY, md);
+
+let rangeText = '';
+const skip = reason => {
+  console.log(`Skipping announcement for ${version}: ${reason}`);
+  output(`skip_reason=${reason.replace(/\n/g, ' ')}`);
+  summarize(
+    `## Release announcement — ${productName} ${version}\n\nSkipped: ${reason}\n` +
+      (rangeText ? `\nRange: ${rangeText}\n` : '')
+  );
+  process.exit(0);
+};
+
 console.log(`Building release announcement for ${productName} ${version}`);
+
+const lastSent = await fetchLastSentVersion({ apiUrl, source });
+if (lastSent.version === null) {
+  console.log(`::warning::Range base falls back to the previous release tag: ${lastSent.note}`);
+}
+const range = resolveRange({ target: version, lastSent, versions: tagVersions(process.cwd(), tagPrefix) });
+if ('skip' in range) skip(range.skip);
+
+const { packages, changed } = aggregateChangelogs(process.cwd(), {
+  version,
+  baseRef: range.base === null ? null : `${tagPrefix}${range.base}`,
+});
+rangeText = describeRange(range, changed);
+console.log(`Range: ${rangeText}`);
+console.log(
+  `Aggregated ${packages.reduce((n, p) => n + p.entries.length, 0)} entries from ${packages.length} packages.`
+);
+if (packages.length === 0) skip('no reader-facing changelog entries in the range (only dependency updates and bookkeeping)');
 
 const healthMode = process.env.HEALTH_MODE || 'version';
 if (healthMode !== 'skip') {
@@ -52,11 +93,6 @@ if (healthMode !== 'skip') {
   console.log('Prod is live.');
 }
 
-const { packages } = aggregateChangelogs(process.cwd(), version);
-console.log(
-  `Aggregated ${packages.reduce((n, p) => n + p.entries.length, 0)} entries from ${packages.length} packages.`
-);
-
 const surfaces = await buildSurfaceMatrix({
   version,
   repo,
@@ -64,20 +100,25 @@ const surfaces = await buildSurfaceMatrix({
   channels,
 });
 
-const promptArgs = { productName, productDescription, version, packages, surfaces, changelogUrl };
-const artifact = await editorial({
-  ...anthropicAuth(),
-  prompt: buildPrompt(promptArgs),
-});
+const promptArgs = {
+  productName,
+  productDescription,
+  version,
+  releases: range.versions,
+  packages,
+  surfaces,
+  changelogUrl,
+};
+const draft = async prompt => {
+  const artifact = await editorial({ ...anthropicAuth(), prompt });
+  if (isEmptyArtifact(artifact)) skip('the editor found nothing reader-facing in the range');
+  return artifact;
+};
+const artifact = await draft(buildPrompt(promptArgs));
 
-// Rollup: supersede any unsent drafts for older versions. The server only
-// touches DRAFT rows, so listing generously is safe; we name the last few
-// patch versions below this one.
-const [maj, min, pat] = version.split('.').map(Number);
-const supersedes = [];
-for (let p = pat - 1; p >= 0 && supersedes.length < 5; p--) {
-  supersedes.push(`${maj}.${min}.${p}`);
-}
+// Rollup: supersede the unsent drafts of every other release in the range.
+// The server only touches DRAFT rows and caps the list at 10.
+const supersedes = range.versions.filter(v => v !== version).slice(-10);
 
 // Idempotency scope: replays of THIS workflow run reuse the key, while a
 // regeneration (new run, same version) gets a fresh one — the editorial
@@ -108,32 +149,16 @@ let result = await upsert(artifact);
 if (result.status === 400 && validationErrors(result.body)) {
   // Server-side schema is the hard gate; give the model its errors once.
   console.warn('Server rejected artifact, retrying editorial with feedback…');
-  const retried = await editorial({
-    ...anthropicAuth(),
-    prompt:
-      buildPrompt(promptArgs) +
-      `\n\nA previous attempt failed server validation with:\n${JSON.stringify(validationErrors(result.body))}`,
-  });
+  const retried = await draft(
+    buildPrompt(promptArgs) +
+      `\n\nA previous attempt failed server validation with:\n${JSON.stringify(validationErrors(result.body))}`
+  );
   result = await upsert(retried, '-retry');
 }
 
+// A late duplicate dispatch, or a re-run after the send: nothing went wrong.
 if (result.status === 409 && result.body?.error?.code === 'ALREADY_SENT') {
-  // The announcement for this version was already sent — a late duplicate
-  // dispatch (multiple promote_to_production runs used to fire one announce
-  // build each) or a manual re-run after the send. Nothing to draft, nothing
-  // went wrong: exit cleanly so releases don't end with red announce runs.
-  // The workflow gates the Port approval step on this output.
-  console.log(`Announcement for ${version} already sent — nothing to do, skipping.`);
-  if (process.env.GITHUB_OUTPUT) {
-    appendFileSync(process.env.GITHUB_OUTPUT, 'already_sent=true\n');
-  }
-  if (process.env.GITHUB_STEP_SUMMARY) {
-    appendFileSync(
-      process.env.GITHUB_STEP_SUMMARY,
-      `## Release announcement — ${productName} ${version}\n\nAlready sent; this run had nothing to do.\n`
-    );
-  }
-  process.exit(0);
+  skip(`the announcement for ${version} was already sent`);
 }
 
 if (result.status !== 200) {
@@ -145,17 +170,14 @@ if (result.status !== 200) {
 const { summary, superseded } = result.body.data;
 console.log(`Draft ${summary.id} created (superseded: ${superseded.join(', ') || 'none'}).`);
 
-if (process.env.GITHUB_OUTPUT) {
-  appendFileSync(process.env.GITHUB_OUTPUT, `announcement_id=${summary.id}\n`);
-  appendFileSync(process.env.GITHUB_OUTPUT, `announcement_version=${summary.version}\n`);
-}
-if (process.env.GITHUB_STEP_SUMMARY) {
-  appendFileSync(
-    process.env.GITHUB_STEP_SUMMARY,
-    `## Release announcement draft — ${productName} ${summary.version}\n\n` +
-      `Announcement \`${summary.id}\` (supersedes: ${superseded.join(', ') || 'none'})\n\n` +
-      `**${artifact.title}** — ${artifact.summary}\n\n` +
-      surfaces.map(s => `- ${s.name}: ${s.status}`).join('\n') +
-      '\n\nApprove the send in Port (Announce Release run).\n'
-  );
-}
+output(`announcement_id=${summary.id}`);
+output(`announcement_version=${summary.version}`);
+output(`release_range=${rangeText}`);
+summarize(
+  `## Release announcement draft — ${productName} ${summary.version}\n\n` +
+    `Announcement \`${summary.id}\` (supersedes: ${superseded.join(', ') || 'none'})\n\n` +
+    `Range: ${rangeText}\n\n` +
+    `**${artifact.title}** — ${artifact.summary}\n\n` +
+    surfaces.map(s => `- ${s.name}: ${s.status}`).join('\n') +
+    '\n\nApprove the send in Port (Announce Release run).\n'
+);

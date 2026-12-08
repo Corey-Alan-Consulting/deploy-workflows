@@ -4,6 +4,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,6 +18,7 @@ import {
   parseModelJson,
   editorial,
 } from './editorial.mjs';
+import { fetchLastSentVersion, tagVersions, resolveRange } from './range.mjs';
 
 const CHANGESETS_MD = `# @dispatchr/web
 
@@ -101,9 +103,7 @@ test('sectionsInRange takes (from, to], newest first', () => {
   );
   assert.deepEqual(sectionsInRange(CHANGESETS_MD, '0.4.1', '0.4.2').map(s => s.version), ['0.4.2']);
   assert.deepEqual(sectionsInRange(CHANGESETS_MD, '0.4.2', '9.9.9').map(s => s.version), []);
-});
-
-test('the empty-root-changelog case yields no entries (the original bug)', () => {
+  // An empty root changelog has the section but no entries (the original bug).
   assert.deepEqual(sectionsInRange(EMPTY_ROOT_MD, '0.4.1', '0.4.2'), [{ version: '0.4.2', entries: [] }]);
 });
 
@@ -430,9 +430,6 @@ test('editorial retries a truncated draft with a fresh, shorter request', async 
 
 // --- Announcement range: everything since the last SENT announcement --------
 
-import { execFileSync } from 'node:child_process';
-import { fetchLastSentVersion, tagVersions, resolveRange } from './range.mjs';
-
 const git = (cwd, ...args) =>
   execFileSync(
     'git',
@@ -508,86 +505,111 @@ test('a multi-version range carries every section after the base, and none at or
   ]);
 });
 
+// The coreyalan API as the builder sees it: /api/v1/me names the release
+// key's tenant, the public feed returns its newest SENT announcement.
+const coreyalanApi = ({ me, feed }) => {
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    calls.push({ url, init });
+    const { pathname } = new URL(url);
+    const handler = pathname === '/api/v1/me' ? me : feed;
+    if (typeof handler === 'function') return handler();
+    return { ok: true, json: async () => handler };
+  };
+  return { calls, fetchImpl };
+};
+const sentFeed = (source, version) => ({ source, announcements: version ? [{ version }] : [] });
+
+// gatherbee: 0.8.0 was sent, 0.8.1 never was, 0.8.2 is promoted now.
+const GB = [
+  ['0.8.2', ['Fix sync.']],
+  ['0.8.1', ['Add swarm alerts.']],
+  ['0.8.0', ['Add hive maps.']],
+];
+const gbAt = (version, sections) => ['gatherbee', version, sections];
+
 test('a version whose announcement was never sent rolls into the next one', async () => {
-  // gatherbee: 0.8.0 was sent, 0.8.1 never was, 0.8.2 is promoted now.
   const root = tagRepo('gatherbee@', [
-    ['0.8.0', { '.': ['gatherbee', '0.8.0', [['0.8.0', ['Add hive maps.']]]] }],
-    ['0.8.1', { '.': ['gatherbee', '0.8.1', [['0.8.1', ['Add swarm alerts.']], ['0.8.0', ['Add hive maps.']]]] }],
-    ['0.8.2', { '.': ['gatherbee', '0.8.2', [['0.8.2', ['Fix sync.']], ['0.8.1', ['Add swarm alerts.']], ['0.8.0', ['Add hive maps.']]]] }],
+    ['0.8.0', { '.': gbAt('0.8.0', GB.slice(2)) }],
+    ['0.8.1', { '.': gbAt('0.8.1', GB.slice(1)) }],
+    ['0.8.2', { '.': gbAt('0.8.2', GB) }],
   ]);
-  const fetchImpl = async () => ({
-    ok: true,
-    json: async () => ({ source: 'gatherbee', announcements: [{ version: '0.8.0' }] }),
+  const { calls, fetchImpl } = coreyalanApi({
+    me: { data: { source: 'gatherbee' } },
+    feed: sentFeed('gatherbee', '0.8.0'),
   });
-  const lastSent = await fetchLastSentVersion({ apiUrl: 'https://x', source: 'gatherbee', fetchImpl });
+  const lastSent = await fetchLastSentVersion({ apiUrl: 'https://x', apiKey: 'sk_live_k', fetchImpl });
   const range = resolveRange({ target: '0.8.2', lastSent, versions: tagVersions(root, 'gatherbee@') });
+  // The tenant comes from the release key, and the CDN-cached feed is busted.
+  assert.equal(calls[0].init.headers['x-api-key'], 'sk_live_k');
+  const feedUrl = new URL(calls[1].url);
+  assert.equal(feedUrl.searchParams.get('source'), 'gatherbee');
+  assert.ok(feedUrl.searchParams.has('_'));
+  assert.equal(range.fallback, false);
   assert.equal(range.base, '0.8.0');
   assert.deepEqual(range.versions, ['0.8.1', '0.8.2']);
   const { packages } = aggregateChangelogs(root, { version: '0.8.2', baseRef: `gatherbee@${range.base}` });
   assert.deepEqual(packages[0].entries, ['Fix sync.', 'Add swarm alerts.']);
 });
 
+const DEP_LINES = [
+  'Dependency update: chore(deps): update dependency next to v15.5.28 [security] ([#102](https://x/102)).',
+  'Dependency updates folded from Renovate [#530](https://x/530): next-intl 4.15.1.',
+  'fix(deps): update non-major dependencies',
+];
+
 test('a dependency-only release leaves nothing to announce, without failing', () => {
+  const LAUNCH = ['0.1.0', ['Launch the site.']];
   const root = tagRepo('v', [
-    ['0.1.0', { '.': ['blue-sky', '0.1.0', [['0.1.0', ['Launch the site.']]]] }],
-    [
-      '0.1.1',
-      {
-        '.': [
-          'blue-sky',
-          '0.1.1',
-          [
-            [
-              '0.1.1',
-              [
-                'Dependency update: chore(deps): update dependency next to v15.5.28 [security] ([#102](https://x/102)).',
-                'Dependency updates folded from Renovate [#530](https://x/530): next-intl 4.15.1.',
-                'fix(deps): update non-major dependencies',
-              ],
-            ],
-            ['0.1.0', ['Launch the site.']],
-          ],
-        ],
-      },
-    ],
+    ['0.1.0', { '.': ['blue-sky', '0.1.0', [LAUNCH]] }],
+    ['0.1.1', { '.': ['blue-sky', '0.1.1', [['0.1.1', DEP_LINES], LAUNCH]] }],
   ]);
   const { packages, changed } = aggregateChangelogs(root, { version: '0.1.1', baseRef: 'v0.1.0' });
   assert.deepEqual(changed.map(c => c.name), ['blue-sky']);
   assert.deepEqual(packages, []);
 });
 
-test('a feed outage falls back to the previous release tag and says why', async () => {
+test('a /me or feed failure falls back to the previous release tag and says why', async () => {
   const versions = ['0.15.0', '0.16.0', '0.16.1', '0.16.2'];
-  const down = await fetchLastSentVersion({
-    apiUrl: 'https://x',
-    source: 'coreyalan',
-    fetchImpl: async () => {
-      throw new Error('ECONNREFUSED');
-    },
-  });
-  assert.equal(down.version, null);
-  const range = resolveRange({ target: '0.16.2', lastSent: down, versions });
-  assert.equal(range.base, '0.16.1');
-  assert.deepEqual(range.versions, ['0.16.2']);
-  assert.match(range.basis, /previous release tag.*unreachable.*ECONNREFUSED/);
+  const rangeFor = async api => {
+    const lastSent = await fetchLastSentVersion({ apiUrl: 'https://x', apiKey: 'k', fetchImpl: api.fetchImpl });
+    return resolveRange({ target: '0.16.2', lastSent, versions });
+  };
+  const refused = () => {
+    throw new Error('ECONNREFUSED');
+  };
+  const me = { data: { source: 'coreyalan' } };
 
-  const erroring = await fetchLastSentVersion({
-    apiUrl: 'https://x',
-    source: 'coreyalan',
-    fetchImpl: async () => ({ ok: false, status: 503 }),
-  });
-  assert.match(resolveRange({ target: '0.16.2', lastSent: erroring, versions }).basis, /HTTP 503/);
+  const feed = sentFeed('coreyalan', '0.16.0');
+  const meDown = await rangeFor(coreyalanApi({ me: () => ({ ok: false, status: 401 }), feed }));
+  assert.equal(meDown.fallback, true);
+  assert.equal(meDown.base, '0.16.1');
+  assert.deepEqual(meDown.versions, ['0.16.2']);
+  assert.match(meDown.basis, /previous release tag.*\/api\/v1\/me.*HTTP 401/);
 
-  const noSource = await fetchLastSentVersion({ apiUrl: 'https://x', source: '' });
-  assert.match(resolveRange({ target: '0.16.2', lastSent: noSource, versions }).basis, /no announcement source/);
+  const meRefused = await rangeFor(coreyalanApi({ me: refused, feed }));
+  assert.match(meRefused.basis, /\/api\/v1\/me.*ECONNREFUSED/);
+
+  const noSource = await rangeFor(coreyalanApi({ me: { data: {} }, feed }));
+  assert.equal(noSource.fallback, true);
+  assert.match(noSource.basis, /no tenant source/);
+
+  const feedDown = await rangeFor(coreyalanApi({ me, feed: refused }));
+  assert.equal(feedDown.fallback, true);
+  assert.match(feedDown.basis, /feed unreachable.*ECONNREFUSED/);
+
+  const feedErroring = await rangeFor(coreyalanApi({ me, feed: () => ({ ok: false, status: 503 }) }));
+  assert.match(feedErroring.basis, /HTTP 503/);
 });
 
 test('an empty feed or a sent version with no tag also falls back to the previous tag', () => {
   const versions = ['0.1.0', '0.1.1'];
   const empty = resolveRange({ target: '0.1.1', lastSent: { version: null, note: 'none sent' }, versions });
   assert.equal(empty.base, '0.1.0');
+  assert.equal(empty.fallback, true);
   const untagged = resolveRange({ target: '0.1.1', lastSent: { version: '0.0.9', note: 'sent' }, versions });
   assert.equal(untagged.base, '0.1.0');
+  assert.equal(untagged.fallback, true);
   assert.match(untagged.basis, /0\.0\.9 has no release tag/);
   const first = resolveRange({ target: '0.1.0', lastSent: { version: null, note: 'none' }, versions });
   assert.equal(first.base, null);

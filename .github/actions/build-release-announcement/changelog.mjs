@@ -4,7 +4,9 @@
 // ("## <version>" sections, "### Patch/Minor/Major Changes" headings,
 // "- <hash>: message" bullets).
 
-const VERSION_HEADING = /^## (\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)\s*$/;
+export const SEMVER_PATTERN = String.raw`\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?`;
+
+const VERSION_HEADING = new RegExp(`^## (${SEMVER_PATTERN})\\s*$`);
 
 // Bullets that carry no reader-facing information. "Updated dependencies"
 // blocks are changesets' fixed-group bookkeeping; bare version bumps say
@@ -94,15 +96,17 @@ export function compareVersions(a, b) {
   return pa.pre < pb.pre ? -1 : 1;
 }
 
+/** `v` in (from, to]; `from` null means no lower bound. */
+export const inSpan = (v, from, to) =>
+  compareVersions(v, to) <= 0 && (from === null || compareVersions(v, from) > 0);
+
 /**
  * Every section in (from, to], newest first, as { version, entries }.
  * `from` null means the package is new: every section up to `to`.
  */
 export function sectionsInRange(markdown, from, to) {
   return [...splitSections(markdown)]
-    .filter(
-      ([v]) => compareVersions(v, to) <= 0 && (from === null || compareVersions(v, from) > 0)
-    )
+    .filter(([v]) => inSpan(v, from, to))
     .sort(([a], [b]) => compareVersions(b, a))
     .map(([version, body]) => ({ version, entries: extractEntries(body) }));
 }

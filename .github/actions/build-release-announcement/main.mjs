@@ -3,8 +3,6 @@
 // of the release tag with env:
 //   VERSION                     released app version (e.g. 0.4.2)
 //   TAG_PREFIX                  app release tag prefix (e.g. gatherbee@)
-//   ANNOUNCE_SOURCE             optional tenant source key; the public feed's
-//                               last SENT version for it is the range base
 //   PRODUCT_NAME                brand name for the title/prompt (e.g. Dispatchr)
 //   PRODUCT_DESCRIPTION         one clause for the prompt (e.g. "a social
 //                               dispatching platform")
@@ -18,7 +16,8 @@
 //   ANTHROPIC_OAUTH_TOKEN       editorial pass — short-lived federated token
 //   COREYALAN_API_URL           e.g. https://coreyalan.com
 //   COREYALAN_RELEASE_API_KEY   sk_live_* with release-announcements scopes;
-//                               its source binding selects the tenant
+//                               its source binding selects the tenant, whose
+//                               last SENT announcement is the range base
 //   GITHUB_OUTPUT / GITHUB_STEP_SUMMARY  standard Actions files
 //
 // Exit codes are load-bearing: any failure must fail the workflow loudly —
@@ -50,13 +49,11 @@ const changelogUrl = process.env.CHANGELOG_URL || undefined;
 const channels = process.env.CHANNELS_JSON ? JSON.parse(process.env.CHANNELS_JSON) : [];
 
 const tagPrefix = env('TAG_PREFIX');
-const source = process.env.ANNOUNCE_SOURCE || '';
 
 const output = line => process.env.GITHUB_OUTPUT && appendFileSync(process.env.GITHUB_OUTPUT, `${line}\n`);
 const summarize = md => process.env.GITHUB_STEP_SUMMARY && appendFileSync(process.env.GITHUB_STEP_SUMMARY, md);
 
-let rangeText = '';
-const skip = reason => {
+const skip = (reason, rangeText = '') => {
   console.log(`Skipping announcement for ${version}: ${reason}`);
   output(`skip_reason=${reason.replace(/\n/g, ' ')}`);
   summarize(
@@ -68,23 +65,23 @@ const skip = reason => {
 
 console.log(`Building release announcement for ${productName} ${version}`);
 
-const lastSent = await fetchLastSentVersion({ apiUrl, source });
-if (lastSent.version === null) {
-  console.log(`::warning::Range base falls back to the previous release tag: ${lastSent.note}`);
-}
+const lastSent = await fetchLastSentVersion({ apiUrl, apiKey: releaseKey });
 const range = resolveRange({ target: version, lastSent, versions: tagVersions(process.cwd(), tagPrefix) });
 if ('skip' in range) skip(range.skip);
+if (range.fallback) console.log(`::warning::Range base is the ${range.basis}`);
 
 const { packages, changed } = aggregateChangelogs(process.cwd(), {
   version,
   baseRef: range.base === null ? null : `${tagPrefix}${range.base}`,
 });
-rangeText = describeRange(range, changed);
+const rangeText = describeRange(range, changed);
 console.log(`Range: ${rangeText}`);
 console.log(
   `Aggregated ${packages.reduce((n, p) => n + p.entries.length, 0)} entries from ${packages.length} packages.`
 );
-if (packages.length === 0) skip('no reader-facing changelog entries in the range (only dependency updates and bookkeeping)');
+if (packages.length === 0) {
+  skip('no reader-facing changelog entries in the range (only dependency updates and bookkeeping)', rangeText);
+}
 
 const healthMode = process.env.HEALTH_MODE || 'version';
 if (healthMode !== 'skip') {
@@ -111,7 +108,7 @@ const promptArgs = {
 };
 const draft = async prompt => {
   const artifact = await editorial({ ...anthropicAuth(), prompt });
-  if (isEmptyArtifact(artifact)) skip('the editor found nothing reader-facing in the range');
+  if (isEmptyArtifact(artifact)) skip('the editor found nothing reader-facing in the range', rangeText);
   return artifact;
 };
 const artifact = await draft(buildPrompt(promptArgs));
@@ -158,7 +155,7 @@ if (result.status === 400 && validationErrors(result.body)) {
 
 // A late duplicate dispatch, or a re-run after the send: nothing went wrong.
 if (result.status === 409 && result.body?.error?.code === 'ALREADY_SENT') {
-  skip(`the announcement for ${version} was already sent`);
+  skip(`the announcement for ${version} was already sent`, rangeText);
 }
 
 if (result.status !== 200) {

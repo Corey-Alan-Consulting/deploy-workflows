@@ -767,9 +767,9 @@ brand repo:
 - **`release-announce.yml` (build)** — dispatched by the brand's Port
   automation after its `promote_to_production` run succeeds. Announces the
   `version` input (the promoted release; blank = newest `tag_prefix` tag).
-  The range starts after the last SENT announcement for `source` (read from
-  the public feed; the previous release tag when the feed is down or
-  `source` is blank) and takes every CHANGELOG section in that span from each
+  The range starts after the last SENT announcement for the release key's
+  tenant (`/api/v1/me` names it, the public feed holds its sends; the
+  previous release tag when either is down) and takes every CHANGELOG section in that span from each
   package whose version moved. Dependency-update lines are dropped; when
   nothing reader-facing remains the build skips cleanly with no draft and no
   approval. Otherwise it waits for prod to be live

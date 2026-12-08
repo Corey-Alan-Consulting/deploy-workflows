@@ -43,7 +43,7 @@ const packageDirs = repoRoot => {
 };
 
 /**
- * @param {string} repoRoot checkout of the release tag, with history and tags
+ * @param {string} repoRoot checkout of the release tag, with its tags fetched
  * @param {{ version: string, baseRef: string | null }} range the release
  *        version, and the git ref of the last announced release (null when
  *        there is none: every package counts as new)
@@ -60,7 +60,7 @@ const packageDirs = repoRoot => {
 export function aggregateChangelogs(repoRoot, { version, baseRef }) {
   const packages = [];
   const changed = [];
-  let sectioned = 0;
+  let sectioned = false;
   for (const dir of packageDirs(repoRoot)) {
     const pkgJsonPath = join(repoRoot, dir, 'package.json');
     const changelogPath = join(repoRoot, dir, 'CHANGELOG.md');
@@ -74,12 +74,12 @@ export function aggregateChangelogs(repoRoot, { version, baseRef }) {
     const name = pkg.name ?? (dir === '.' ? 'root' : dir);
     changed.push({ name, from, version: pkg.version });
     const sections = sectionsInRange(readFileSync(changelogPath, 'utf8'), from, pkg.version);
-    if (sections.some(s => s.version === pkg.version)) sectioned++;
+    if (sections.some(s => s.version === pkg.version)) sectioned = true;
     const entries = sections.flatMap(s => s.entries);
     if (entries.length > 0) packages.push({ name, from, version: pkg.version, entries });
   }
 
-  if (changed.length > 0 && sectioned === 0) {
+  if (changed.length > 0 && !sectioned) {
     throw new Error(
       `No changelog has a section for ${version} in any changed package ` +
         `(${changed.map(c => c.name).join(', ')}) — a changeset is required for release, ` +

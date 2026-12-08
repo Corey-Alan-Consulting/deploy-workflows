@@ -9,8 +9,9 @@ name: Release Announcement (build)
 # promote_to_production run for their service succeeds. The builder:
 #   1. resolves the released version: the `version` input (the promoted
 #      release, passed by Port) or else the newest app tag,
-#   2. takes the range base from the last SENT announcement for `source`
-#      (public feed; the previous release tag when that is unavailable),
+#   2. takes the range base from the last SENT announcement for the release
+#      key's tenant (public feed; the previous release tag when that is
+#      unavailable),
 #   3. aggregates every CHANGELOG section in (base, version] of each package
 #      whose version moved, and skips cleanly when nothing reader-facing
 #      remains,
@@ -44,14 +45,6 @@ on:
         required: true
       version:
         description: Version override. Blank = newest tag matching tag_prefix.
-        type: string
-        default: ''
-      source:
-        description: >-
-          Tenant source key of the brand's release key (e.g. gatherbee). The
-          last SENT announcement for it is where the next one starts. Blank
-          falls back to the previous release tag, which skips any version
-          whose announcement was never sent.
         type: string
         default: ''
       health_url:
@@ -126,9 +119,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag_prefix }}${{ steps.version.outputs.version }}
-          # Full history and tags: the range diffs package versions against
-          # the base release tag.
-          fetch-depth: 0
+          # Tags, not history: the range reads package.json at the base tag
+          # with `git show <tag>:path`, which needs only the tag's tree.
+          fetch-depth: 1
+          fetch-tags: true
           persist-credentials: false
 
       - name: Get builder secrets from Bitwarden
@@ -218,7 +212,6 @@ jobs:
         with:
           version: ${{ steps.version.outputs.version }}
           tag_prefix: ${{ inputs.tag_prefix }}
-          source: ${{ inputs.source }}
           product_name: ${{ inputs.product_name }}
           product_description: ${{ inputs.product_description }}
           health_url: ${{ inputs.health_url }}

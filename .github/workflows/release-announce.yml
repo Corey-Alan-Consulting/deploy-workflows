@@ -7,10 +7,16 @@ name: Release Announcement (build)
 # Callers (a brand repo's .github/workflows/release-announce.yml) trigger
 # this from the workflow_dispatch their Port automation fires when the
 # promote_to_production run for their service succeeds. The builder:
-#   1. resolves the released version from the newest app tag,
-#   2. waits until prod is live (health gate mode per caller),
-#   3. aggregates every per-package CHANGELOG section (hard-fails if empty),
-#   4. drafts the artifact via the AI editorial pass,
+#   1. resolves the released version: the `version` input (the promoted
+#      release, passed by Port) or else the newest app tag,
+#   2. takes the range base from the highest SENT announcement for the
+#      release key's tenant (public feed; the previous release tag only when
+#      nothing was ever sent; a failed lookup fails the build),
+#   3. aggregates every CHANGELOG section in (base, version] of each package
+#      whose version moved, and skips cleanly when nothing reader-facing
+#      remains,
+#   4. waits until prod is live (health gate mode per caller), then drafts
+#      the artifact via the AI editorial pass,
 #   5. upserts the draft on the coreyalan platform (schema enforced
 #      server-side; the release key's source binding selects the tenant),
 #   6. opens the `announce_release` Port approval run as platform-admin@
@@ -113,6 +119,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag_prefix }}${{ steps.version.outputs.version }}
+          # Tags, not history: the range reads package.json at the base tag
+          # with `git show <tag>:path`, which needs only the tag's tree.
+          fetch-depth: 1
+          fetch-tags: true
           persist-credentials: false
 
       - name: Get builder secrets from Bitwarden
@@ -201,6 +211,7 @@ jobs:
         uses: $/.github/actions/build-release-announcement
         with:
           version: ${{ steps.version.outputs.version }}
+          tag_prefix: ${{ inputs.tag_prefix }}
           product_name: ${{ inputs.product_name }}
           product_description: ${{ inputs.product_description }}
           health_url: ${{ inputs.health_url }}
@@ -218,9 +229,9 @@ jobs:
       # BWS_TOKEN_PLATFORM machine account reads ONLY that tiny project —
       # never Platform Infrastructure.
       - name: Load Port API creds from Bitwarden
-        # Skip when the announcement was already sent (late duplicate
-        # dispatch) — there is no draft to open an approval run for.
-        if: steps.draft.outputs.already_sent != 'true'
+        # No draft (already announced, or nothing reader-facing): nothing to
+        # approve, so nothing is ever sent.
+        if: steps.draft.outputs.announcement_id != ''
         uses: bitwarden/sm-action@1238aae8fc64b212641190a9227c8a734ab1a793 # v3.0.1
         with:
           access_token: ${{ secrets.BWS_TOKEN_PLATFORM }}
@@ -229,10 +240,11 @@ jobs:
             0ab68808-64c7-403e-a1e6-b4a3002a5166 > PORT_CLIENT_SECRET
 
       - name: Open Port approval run (run_as platform-admin@)
-        if: steps.draft.outputs.already_sent != 'true'
+        if: steps.draft.outputs.announcement_id != ''
         env:
           ANNOUNCEMENT_ID: ${{ steps.draft.outputs.announcement_id }}
           VERSION: ${{ steps.draft.outputs.announcement_version }}
+          RELEASE_RANGE: ${{ steps.draft.outputs.release_range }}
           SERVICE: ${{ inputs.service }}
           RUN_AS: platform-admin@coreyalan.com
         run: |
@@ -274,8 +286,10 @@ jobs:
             exit 0
           fi
 
-          BODY=$(jq -n --arg e "$SERVICE" --arg aid "$ANNOUNCEMENT_ID" --arg v "$VERSION" \
-            '{entity:$e, properties:{announcement_id:$aid, version:$v}}')
+          # release_range is what the approver reads on the card: which
+          # releases and packages this one email covers.
+          BODY=$(jq -n --arg e "$SERVICE" --arg aid "$ANNOUNCEMENT_ID" --arg v "$VERSION" --arg r "$RELEASE_RANGE" \
+            '{entity:$e, properties:{announcement_id:$aid, version:$v, release_range:($r[:1000])}}')
           HTTP=$(curl -sS -o /tmp/resp.json -w '%{http_code}' -X POST \
             "https://api.port.io/v1/actions/announce_release/runs?run_as=${RUN_AS}" \
             -H "Authorization: Bearer $PTOK" \

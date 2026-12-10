@@ -113,6 +113,11 @@ on:
         required: false
         type: boolean
         default: true
+      image_cache_guard:
+        description: "Pushed images that ship package-manager caches (/root/.npm, /root/.cache): 'warn' annotates the run, 'fail' fails the scan job. Runs with enable_security_scan."
+        required: false
+        type: string
+        default: "warn"
       enable_image_cleanup:
         description: "Clean old images from Artifact Registry"
         required: false
@@ -1084,6 +1089,60 @@ jobs:
       - env:
           REGISTRY: ${{ inputs.registry }}
         run: gcloud auth configure-docker "$REGISTRY"
+
+      # Flags a pushed image whose final filesystem carries npm/prisma caches
+      # (`npm install` leaves /root/.npm at 300-750 MB, `prisma generate` leaves
+      # /root/.cache/prisma). Reads the merged filesystem via `docker export`, so
+      # a cache deleted in a later layer does not count. Checks /root only. Warn-only by default
+      # (inputs.image_cache_guard); a guard error never fails the job in warn
+      # mode but is always annotated. Covers web, worker and migrate: each is
+      # one pushed image, and a worker is this workflow called again with its
+      # own dockerfile and ar_repository.
+      - name: Image cache guard
+        env:
+          REF: ${{ matrix.target.ref }}
+          NAME: ${{ matrix.target.name }}
+          MODE: ${{ inputs.image_cache_guard }}
+        run: |
+          set -uo pipefail
+          case "$MODE" in
+            fail) level=error ;;
+            warn) level=warning ;;
+            *) level=warning; MODE=warn
+               echo "::warning title=Image cache guard::unknown image_cache_guard value, using warn (expected warn or fail)" ;;
+          esac
+          cid=""
+          inspect() {
+            docker pull -q "$REF" >/dev/null || return 1
+            cid=$(docker create "$REF" true) || return 1
+            # Regular files only; the key is /root/.npm or /root/.cache/<tool>.
+            hits=$(docker export "$cid" | python3 -c '
+          import re, sys, tarfile
+          sizes = {}
+          with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as tar:
+              for m in tar:
+                  g = re.match(r"(?:\./)?root/(\.npm|\.cache(?:/[^/]+)?)/", m.name)
+                  if m.isfile() and g:
+                      sizes["/root/" + g[1]] = sizes.get("/root/" + g[1], 0) + m.size
+          for k in sorted(sizes):
+              print(f"{k} ({sizes[k] >> 20} MB)")
+          ') || return 1
+          }
+          # Actions runs this as `bash -e`; `||` keeps a failed inspect from ending the step.
+          rc=0; inspect || rc=$?
+          [ -n "$cid" ] && docker rm -f "$cid" >/dev/null 2>&1
+          if [ "$rc" -ne 0 ]; then
+            echo "::${level} title=Image cache guard::could not inspect ${NAME} image ${REF}; it was not checked"
+            [ "$MODE" = fail ] && exit 1
+            exit 0
+          fi
+          if [ -n "$hits" ]; then
+            echo "::${level} title=Image ships package-manager caches::${NAME} image ${REF} contains $(paste -sd, - <<<"$hits" | sed 's/,/, /g'). Keep them out of the shipping stage: COPY only built artifacts from a build stage, or clean in the same RUN layer."
+            [ "$MODE" = fail ] && exit 1
+          else
+            echo "${NAME}: no /root/.npm or /root/.cache in the image"
+          fi
+          exit 0
 
       # One unfiltered scan is the single source of truth; the SARIF and the
       # attestation predicate are CONVERTED from it, so all three artifacts

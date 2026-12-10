@@ -137,6 +137,7 @@ Full CI/CD pipeline: test, security scan, build, Docker push, image sign, image 
 | `enable_lint` | `true` | Run linting |
 | `enable_test` | `true` | Run tests |
 | `enable_security_scan` | `true` | Run Trivy scanning |
+| `image_cache_guard` | `warn` | `warn` annotates a pushed image that ships `/root/.npm` or `/root/.cache`; `fail` fails the scan job. Needs `enable_security_scan` |
 | `enable_image_cleanup` | `true` | Clean old images |
 | `images_to_keep` | `10` | Images to retain during cleanup |
 | `registry` | `us-central1-docker.pkg.dev` | AR hostname |

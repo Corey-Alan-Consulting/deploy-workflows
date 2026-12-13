@@ -16,7 +16,7 @@ on:
 
 jobs:
   deploy:
-    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-nextjs.yml@v1
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-nextjs.yml@<release-sha> # v1.x.y
     with:
       app_name: my-app
       gcp_project_id: my-gcp-project
@@ -33,7 +33,7 @@ jobs:
 ```yaml
 jobs:
   deploy:
-    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-nextjs.yml@v1
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-nextjs.yml@<release-sha> # v1.x.y
     with:
       app_name: my-app
       gcp_project_id: my-gcp-project
@@ -60,7 +60,7 @@ on:
 
 jobs:
   deploy:
-    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-generic.yml@v1
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-generic.yml@<release-sha> # v1.x.y
     with:
       app_name: my-service
       gcp_project_id: my-gcp-project
@@ -217,12 +217,10 @@ with every caller's secrets and cloud identity on their next release.
 
 - **Callers:** pin `uses:` to the release commit SHA with a version comment
   (`@<sha> # v1.0.0`). Renovate bumps the pin when a new tag is cut.
-- **Inside this repo:** the reusable workflows reference the composite
-  actions as `$/.github/actions/<name>` (GitHub's self-repository syntax,
-  which resolves to the commit already running, so a caller's SHA pin covers
-  the action too) or, in older workflows, at `@v1` (the major tag is moved
-  atomically at release). Prefer `$/` for new references; actionlint needs a
-  per-file suppression for it in `.github/actionlint.yaml`.
+- **Inside this repo:** reference the composite actions only as
+  `$/.github/actions/<name>`, never by tag. It resolves to the running commit,
+  so a caller's SHA pin covers them too. actionlint needs the suppression in
+  `.github/actionlint.yaml`.
 
 Cutting a release from `main`:
 
@@ -240,7 +238,7 @@ pointing at the last v1 release.
 ```yaml
 jobs:
   deploy:
-    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-nextjs.yml@v1
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-nextjs.yml@<release-sha> # v1.x.y
     with:
       app_name: coreyalan
       gcp_project_id: corey-alan-prod
@@ -263,7 +261,7 @@ jobs:
 ```yaml
 jobs:
   deploy:
-    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-nextjs.yml@v1
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-nextjs.yml@<release-sha> # v1.x.y
     with:
       app_name: dispatchr-web
       gcp_project_id: dispatchr-social
@@ -288,7 +286,7 @@ jobs:
 ```yaml
 jobs:
   deploy:
-    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-nextjs.yml@v1
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-nextjs.yml@<release-sha> # v1.x.y
     with:
       app_name: my-npm-app
       gcp_project_id: my-project
@@ -308,7 +306,7 @@ jobs:
 ```yaml
 jobs:
   deploy:
-    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-nextjs.yml@v1
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-nextjs.yml@<release-sha> # v1.x.y
     with:
       app_name: my-app
       gcp_project_id: my-project
@@ -327,7 +325,7 @@ jobs:
 ```yaml
 jobs:
   deploy:
-    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-nextjs.yml@v1
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-nextjs.yml@<release-sha> # v1.x.y
     with:
       app_name: my-app
       gcp_project_id: my-project
@@ -380,7 +378,7 @@ concurrency:
 
 jobs:
   release:
-    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/release.yml@v1
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/release.yml@<release-sha> # v1.x.y
     secrets:
       GITOPS_APP_ID: ${{ secrets.GITOPS_APP_ID }}
       GITOPS_APP_PRIVATE_KEY: ${{ secrets.GITOPS_APP_PRIVATE_KEY }}
@@ -451,10 +449,10 @@ service account, App Store Connect key). The actions carry only the shared
   with:
     workload_identity_provider: ${{ inputs.wif_provider }}
     service_account: ${{ inputs.wif_sa }}
-- uses: Corey-Alan-Consulting/deploy-workflows/.github/actions/verify-aab-alignment@v1
+- uses: Corey-Alan-Consulting/deploy-workflows/.github/actions/verify-aab-alignment@<release-sha> # v1.x.y
   with:
     bundle: android/app/build/outputs/bundle/release/app-release.aab
-- uses: Corey-Alan-Consulting/deploy-workflows/.github/actions/play-publish@v1
+- uses: Corey-Alan-Consulting/deploy-workflows/.github/actions/play-publish@<release-sha> # v1.x.y
   with:
     mode: upload
     package: com.example.app
@@ -464,7 +462,7 @@ service account, App Store Connect key). The actions carry only the shared
 
 ```yaml
 # Desktop: after electron-builder --mac/--win --publish never
-- uses: Corey-Alan-Consulting/deploy-workflows/.github/actions/publish-desktop-feed@v1
+- uses: Corey-Alan-Consulting/deploy-workflows/.github/actions/publish-desktop-feed@<release-sha> # v1.x.y
   with:
     platform: mac              # or win
     bucket: example-updates
@@ -503,7 +501,7 @@ on:
 
 jobs:
   macos:
-    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/desktop-release-macos.yml@v1
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/desktop-release-macos.yml@<release-sha> # v1.x.y
     with:
       turbo-team: myapp
       turbo-api: ${{ vars.TURBO_API }}
@@ -569,7 +567,7 @@ on:
 
 jobs:
   android:
-    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/android-release.yml@v1
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/android-release.yml@<release-sha> # v1.x.y
     with:
       package-name: com.example.app
       gcp-project: example-app
@@ -657,7 +655,7 @@ on:
 
 jobs:
   submit:
-    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/ios-submit.yml@v1
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/ios-submit.yml@<release-sha> # v1.x.y
     with:
       app-id: '6757610356'
       version: ${{ inputs.version }}
@@ -725,7 +723,7 @@ refused.
 # dispatched by the Port promote_desktop_release action, after approval
 jobs:
   promote:
-    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/promote-desktop.yml@v1
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/promote-desktop.yml@<release-sha> # v1.x.y
     with:
       version: ${{ inputs.version }}
       staging-percentage: ${{ inputs.staging_percentage }}

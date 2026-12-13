@@ -7,7 +7,7 @@
 #
 #   jobs:
 #     guard:
-#       uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/port-dispatch-guard.yml@v1
+#       uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/port-dispatch-guard.yml@<release-sha> # v1.x.y
 #       with:
 #         port-actor-id: '310211542'
 #         action-name: promote_windows_store

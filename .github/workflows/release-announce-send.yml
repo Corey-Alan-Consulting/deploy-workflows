@@ -1,15 +1,15 @@
 name: Release Announcement (send)
 
 # Reusable send for an approved release announcement. The caller's thin
-# workflow_dispatch workflow is dispatched EXCLUSIVELY by the Port
-# `announce_release` self-service action after human approval; the
+# workflow_dispatch workflow is dispatched EXCLUSIVELY by Port (the
+# release_request_wf announce route) after human approval; the
 # actor-lock below is the bypass guard (same pattern as the capturly
 # promote-android.yml / submit-ios.yml).
 #
 # The heavy lifting lives server-side: this workflow only exchanges the
 # approved run for a POST to the coreyalan platform send endpoint, which
 # renders the artifact and hands off to the campaign engine.
-# Idempotency-Key = the Port run id, and the endpoint is additionally
+# Idempotency-Key = the release request id, and the endpoint is additionally
 # idempotent on SENT rows, so a re-dispatch can never double-send.
 
 on:

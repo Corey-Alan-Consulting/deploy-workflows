@@ -234,37 +234,25 @@ jobs:
       # double promote) only updates the pending request, and a rebuild after
       # a rejection files it again, which re-opens it (platform-infra
       # release_request_wf). Body shape is the generic release request.
-      - name: File the release request
-        # No draft (already announced, or nothing reader-facing): nothing to ask.
+      - name: Check the announcement id
+        # Port's filter requires a lowercase uuid ref for announce.
         if: steps.draft.outputs.announcement_id != ''
         env:
-          WEBHOOK_SECRET: ${{ secrets.RELEASE_REQUEST_WEBHOOK_SECRET }}
-          WEBHOOK_URL: ${{ inputs.release_request_url }}
           ANNOUNCEMENT_ID: ${{ steps.draft.outputs.announcement_id }}
-          VERSION: ${{ steps.draft.outputs.announcement_version }}
-          RELEASE_RANGE: ${{ steps.draft.outputs.release_range }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          set -euo pipefail
-          if [ -z "$WEBHOOK_SECRET" ] || [ -z "$WEBHOOK_URL" ]; then
-            echo "::error::Set the RELEASE_REQUEST_WEBHOOK_SECRET secret and pass release_request_url (the RELEASE_REQUEST_WEBHOOK_URL variable)."
-            exit 1
-          fi
-          # Port accepts (2xx) before its filter runs, so a request the filter
-          # drops would vanish silently. Fail here on what the filter rejects.
           if ! printf '%s' "$ANNOUNCEMENT_ID" | grep -qxE '[0-9a-f-]{36}'; then
             echo "::error::announcement id '$ANNOUNCEMENT_ID' is not a lowercase uuid; Port's release-request filter would drop it."
             exit 1
           fi
-          BODY=$(jq -cn --arg aid "$ANNOUNCEMENT_ID" --arg v "$VERSION" \
-            --arg r "$RELEASE_RANGE" --arg u "$RUN_URL" \
-            '{request_id: $aid, kind: "announce", ref: $aid, version: $v, detail: $r[:1000], run_url: $u}')
-          export BODY
-          SIG=$(python3 -I -c 'import hashlib,hmac,os; print(hmac.new(os.environ["WEBHOOK_SECRET"].encode(), os.environ["BODY"].encode(), hashlib.sha256).hexdigest())')
-          HTTP=$(curl -sS -o /tmp/resp.json -w '%{http_code}' --retry 3 --retry-all-errors --max-time 30 \
-            -X POST "$WEBHOOK_URL" -H 'Content-Type: application/json' \
-            -H "x-signature-256: sha256=$SIG" --data-binary "$BODY")
-          case "$HTTP" in
-            2*) echo "Release request for $VERSION (announcement $ANNOUNCEMENT_ID) received by Port; the approval card appears in Port's release_request_wf." ;;
-            *)  echo "::error::Port webhook refused the request (HTTP $HTTP)"; cat /tmp/resp.json || true; exit 1 ;;
-          esac
+
+      - name: File the release request
+        if: steps.draft.outputs.announcement_id != ''
+        uses: $/.github/actions/file-release-request
+        with:
+          url: ${{ inputs.release_request_url }}
+          secret: ${{ secrets.RELEASE_REQUEST_WEBHOOK_SECRET }}
+          request-id: ${{ steps.draft.outputs.announcement_id }}
+          kind: announce
+          ref: ${{ steps.draft.outputs.announcement_id }}
+          version: ${{ steps.draft.outputs.announcement_version }}
+          detail: ${{ steps.draft.outputs.release_range }}

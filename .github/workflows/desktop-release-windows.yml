@@ -119,7 +119,7 @@ jobs:
     environment: ${{ inputs.turbo-cache-environment }}
     steps:
       - name: Build scaffold (checkout, secrets, install, build, prebuild)
-        uses: Corey-Alan-Consulting/deploy-workflows/.github/actions/desktop-build-setup@v1
+        uses: $/.github/actions/desktop-build-setup
         with:
           node-version: ${{ inputs.node-version }}
           build-command: ${{ inputs.build-command }}
@@ -178,7 +178,7 @@ jobs:
 
       - name: Publish to R2 update feed (beta channel)
         if: ${{ inputs.publish }}
-        uses: Corey-Alan-Consulting/deploy-workflows/.github/actions/publish-desktop-feed@v1
+        uses: $/.github/actions/publish-desktop-feed
         with:
           platform: win
           bucket: ${{ inputs.r2-bucket }}

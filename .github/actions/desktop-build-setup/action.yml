@@ -142,7 +142,7 @@ runs:
 
     # Trusted build: read+write the shared remote cache (no-op without a token).
     - name: Setup turbo remote cache
-      uses: Corey-Alan-Consulting/deploy-workflows/.github/actions/setup-turbo-cache@v1
+      uses: $/.github/actions/setup-turbo-cache
       with:
         turbo_api: ${{ inputs.turbo-api }}
         turbo_team: ${{ inputs.turbo-team }}

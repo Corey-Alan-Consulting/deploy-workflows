@@ -1,0 +1,65 @@
+# File a release request through the app's own Port webhook (ADR-0025
+# section 5; platform-infra port-release-requests.tf). Port asks a human, then
+# dispatches the step; the caller holds no Port credentials. Port accepts
+# (2xx) before its filter runs, so the shapes the filter would drop fail here.
+name: File release request
+description: HMAC-sign and POST a release request to this app's Port webhook
+inputs:
+  url:
+    description: The app's webhook URL (repo variable RELEASE_REQUEST_WEBHOOK_URL)
+    required: true
+  secret:
+    description: The app's webhook secret (RELEASE_REQUEST_WEBHOOK_SECRET)
+    required: true
+  request-id:
+    description: Stable id; a repeat while pending updates the same request, and a repeat after a rejection files it again
+    required: true
+  kind:
+    description: The release step (must be enrolled for this app)
+    required: true
+  version:
+    description: Version shown on the approval card
+    default: ''
+  ref:
+    description: Kind-specific id the approved step acts on (announce = announcement uuid, ios_submit = build number)
+    default: ''
+  detail:
+    description: Free text for the approval card (first 1000 characters)
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: File the release request
+      shell: bash
+      env:
+        WEBHOOK_URL: ${{ inputs.url }}
+        WEBHOOK_SECRET: ${{ inputs.secret }}
+        REQUEST_ID: ${{ inputs.request-id }}
+        KIND: ${{ inputs.kind }}
+        VERSION: ${{ inputs.version }}
+        REF: ${{ inputs.ref }}
+        DETAIL: ${{ inputs.detail }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        set -euo pipefail
+        if [ -z "$WEBHOOK_URL" ] || [ -z "$WEBHOOK_SECRET" ]; then
+          echo "::error::Set the RELEASE_REQUEST_WEBHOOK_URL variable and RELEASE_REQUEST_WEBHOOK_SECRET secret (platform-infra scripts/release-request-arm.sh)."
+          exit 1
+        fi
+        if ! printf '%s' "$REQUEST_ID" | grep -qxE '[A-Za-z0-9._-]{1,80}'; then
+          echo "::error::request-id '$REQUEST_ID' must match [A-Za-z0-9._-]{1,80}; Port's filter would drop it."
+          exit 1
+        fi
+        BODY=$(jq -cn --arg id "$REQUEST_ID" --arg k "$KIND" --arg v "$VERSION" --arg r "$REF" \
+          --arg d "$DETAIL" --arg u "$RUN_URL" \
+          '{request_id: $id, kind: $k, run_url: $u} + (if $v != "" then {version: $v} else {} end)
+           + (if $r != "" then {ref: $r} else {} end) + (if $d != "" then {detail: $d[:1000]} else {} end)')
+        export BODY
+        SIG=$(python3 -I -c 'import hashlib,hmac,os; print(hmac.new(os.environ["WEBHOOK_SECRET"].encode(), os.environ["BODY"].encode(), hashlib.sha256).hexdigest())')
+        HTTP=$(curl -sS -o /tmp/release-request-resp.json -w '%{http_code}' --retry 3 --retry-all-errors --max-time 30 \
+          -X POST "$WEBHOOK_URL" -H 'Content-Type: application/json' \
+          -H "x-signature-256: sha256=$SIG" --data-binary "$BODY")
+        case "$HTTP" in
+          2*) echo "Release request '$KIND' ($REQUEST_ID) received by Port; the approval card appears in release_request_wf." ;;
+          *)  echo "::error::Port webhook refused the request (HTTP $HTTP)"; cat /tmp/release-request-resp.json || true; exit 1 ;;
+        esac

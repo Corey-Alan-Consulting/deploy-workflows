@@ -1,0 +1,26 @@
+# Fail before any setup when a signing environment was named but the signing
+# token resolved empty: a secret passed by name that exists nowhere is '' with
+# no error, and the desktop setup would otherwise skip signing silently.
+name: Require signing token
+description: Fail when signing-environment is set but bws-token-signing is empty
+inputs:
+  signing-environment:
+    description: The caller's signing-environment input
+    required: true
+  token:
+    description: The resolved bws-token-signing secret
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Check signing token is present
+      if: inputs.signing-environment != ''
+      shell: bash
+      env:
+        TOKEN: ${{ inputs.token }}
+        ENVIRONMENT: ${{ inputs.signing-environment }}
+      run: |
+        if [ -z "$TOKEN" ]; then
+          echo "::error::bws-token-signing is empty. Store BWS_TOKEN_SIGNING as a secret of the '$ENVIRONMENT' environment and pass it by name."
+          exit 1
+        fi

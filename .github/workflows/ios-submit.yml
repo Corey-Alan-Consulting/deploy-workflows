@@ -19,6 +19,11 @@ name: Submit iOS to App Store
 on:
   workflow_call:
     inputs:
+      signing-environment:
+        description: 'GitHub Environment (in the caller repo) for the job that reads the signing secrets; its protection rules gate the key. Empty = none.'
+        required: false
+        type: string
+        default: ''
       app-id:
         description: 'App Store Connect app id (numeric)'
         required: true
@@ -74,9 +79,14 @@ jobs:
   submit:
     name: Submit for App Review
     if: ${{ github.actor_id == inputs.port-actor-id && github.triggering_actor == github.actor }}
+    environment: ${{ inputs.signing-environment }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - uses: $/.github/actions/require-signing-token
+        with:
+          signing-environment: ${{ inputs.signing-environment }}
+          token: ${{ secrets.bws-token-signing }}
       - name: Load App Store Connect key from Bitwarden
         uses: bitwarden/sm-action@1238aae8fc64b212641190a9227c8a734ab1a793 # v3.0.1
         with:

@@ -88,7 +88,7 @@ on:
         type: string
         default: ''
       signing-environment:
-        description: 'GitHub Environment (in the caller repo) for the build job, which reads the signing secrets. Its protection rules apply and its secrets resolve in the job. Empty = no environment.'
+        description: 'GitHub Environment (in the caller repo) for the job that reads the signing secrets; its protection rules gate the key. Empty = none.'
         required: false
         type: string
         default: ''

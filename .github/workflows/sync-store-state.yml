@@ -43,6 +43,8 @@ on:
         type: string
         default: 'https://api.port.io'
     secrets:
+      # Scheduled and read-only, so it stays outside the reviewer-gated signing
+      # environment: callers pass a read-only store token here, not the signing one.
       bws-token-signing:
         required: true
       bws-token-platform:

@@ -612,10 +612,12 @@ release with the debug key.
 
 **Signing-key gate.** Two optional inputs harden the signing step:
 
-- `signing-environment` runs the build job in a GitHub Environment of the
-  caller repo, so its protection rules gate the signing key. Store
-  `BWS_TOKEN_SIGNING` as a secret of that environment and pass it by name, as
-  below: the called job sets the environment and resolves its value.
+- `signing-environment` (also on `desktop-release-*`, `ios-submit`,
+  `promote-desktop`, `extension-release`) runs the signing job in that
+  caller-repo Environment and fails if `BWS_TOKEN_SIGNING`, a secret of it, is
+  missing. Org standard (ADR-0025): reviewer required, admin bypass off, `main`
+  plus release tags only; a desktop build's environment also holds the Turbo
+  secrets.
 - `expected-cert-sha256` pins the signing certificate's SHA-256 (hex; colons
   and case are ignored). The AAB's certificates (`keytool -printcert -jarfile`)
   and, when `apk-path` is set, the APK's signers (`apksigner verify

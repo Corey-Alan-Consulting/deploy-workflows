@@ -14,6 +14,11 @@ name: Desktop release (Linux Snap)
 on:
   workflow_call:
     inputs:
+      signing-environment:
+        description: 'GitHub Environment (in the caller repo) for the job that reads the signing secrets; its protection rules gate the key. Empty = none.'
+        required: false
+        type: string
+        default: ''
       build-timeout-minutes:
         description: 'Job timeout; a hung build/notarization otherwise burns the 360-minute default'
         required: false
@@ -100,8 +105,14 @@ jobs:
     name: Build Linux Snap
     runs-on: ${{ inputs.runner }}
     timeout-minutes: ${{ inputs.build-timeout-minutes }}
-    environment: ${{ inputs.turbo-cache-environment }}
+    # Falls back to the Turbo cache environment when no signing environment is set;
+    # a signing environment must also hold the Turbo cache secrets.
+    environment: ${{ inputs.signing-environment || inputs.turbo-cache-environment }}
     steps:
+      - uses: $/.github/actions/require-signing-token
+        with:
+          signing-environment: ${{ inputs.signing-environment }}
+          token: ${{ secrets.bws-token-signing }}
       - name: Build scaffold (checkout, secrets, install, build, prebuild)
         uses: $/.github/actions/desktop-build-setup
         with:

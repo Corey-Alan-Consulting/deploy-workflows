@@ -15,6 +15,11 @@ name: Release Chrome extension
 on:
   workflow_call:
     inputs:
+      signing-environment:
+        description: 'GitHub Environment (in the caller repo) for the job that reads the signing secrets; its protection rules gate the key. Empty = none.'
+        required: false
+        type: string
+        default: ''
       version:
         description: 'Version to stamp into the manifest and publish (semver)'
         required: true
@@ -83,9 +88,14 @@ permissions:
 jobs:
   build-and-publish:
     name: Build & publish extension
+    environment: ${{ inputs.signing-environment }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      - uses: $/.github/actions/require-signing-token
+        with:
+          signing-environment: ${{ inputs.signing-environment }}
+          token: ${{ secrets.bws-token-signing }}
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

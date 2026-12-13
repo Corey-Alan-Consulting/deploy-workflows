@@ -777,15 +777,14 @@ brand repo:
   (`health_mode: version | status | skip`), drafts the
   announcement via a keyless federated Anthropic editorial pass, upserts the
   draft on the coreyalan platform (the brand's `sk_live_*` release key
-  selects the tenant), and opens the `announce_release` Port approval run as
-  platform-admin@ with the range on the card (`release_range`; SoD: the
-  approver cannot be the executor). Duplicate
-  protection: only one approval run opens per announcement, and a build that
+  selects the tenant), and files an `announce` release request through the
+  app's own signed Port webhook (ADR-0025 section 5), with the range on the
+  approval card. One request per announcement per build run; a build that
   arrives after the send exits cleanly on `ALREADY_SENT`.
-- **`release-announce-send.yml` (send)** — dispatched by Port when a human
-  approves the `announce_release` run; actor-locked to the Port GitHub App.
-  POSTs the idempotent send (`Idempotency-Key` = the Port run id). Nothing
-  sends at tag time, ever.
+- **`release-announce-send.yml` (send)** — dispatched by Port's
+  `release_request_wf` when a human approves the request; actor-locked to the
+  Port GitHub App. POSTs the idempotent send (`Idempotency-Key` = the request
+  id). Nothing sends at tag time, ever.
 
 **Pinning:** callers pin these two workflows to a release commit SHA like
 every other workflow in this repo. The Anthropic federation rule matches
@@ -796,8 +795,11 @@ exchange. (Historical note: the rule originally exact-matched
 broke announcements twice when hardening sweeps pinned them — see issue #76.)
 
 Per-brand wiring: a `sk_live_*` release key in Bitwarden
-(`release_key_secret_id`), `BWS_TOKEN_BUILD` + `BWS_TOKEN_PLATFORM`, and the
-brand's announce automation in `platform-infra`.
+(`release_key_secret_id`), `BWS_TOKEN_BUILD`, the app's
+`RELEASE_REQUEST_WEBHOOK_SECRET` secret and `RELEASE_REQUEST_WEBHOOK_URL`
+variable (passed as `release_request_url`), and the brand's enrolment in
+`platform-infra` (announce automation and release requests). No Port
+credentials.
 
 ## Reusable Workflow — app-pr-checks.yml
 

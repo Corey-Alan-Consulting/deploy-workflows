@@ -19,10 +19,10 @@ name: Release Announcement (build)
 #      the artifact via the AI editorial pass,
 #   5. upserts the draft on the coreyalan platform (schema enforced
 #      server-side; the release key's source binding selects the tenant),
-#   6. opens the `announce_release` Port approval run as platform-admin@
-#      (SoD: the human approver cannot be the executor).
-# Nothing here sends email — the send happens only from the approved Port
-# run via the reusable release-announce-send.yml.
+#   6. files an `announce` release request through the app's own signed Port
+#      webhook (ADR-0025 section 5); release_request_wf asks a human, then
+#      dispatches the app's release-announce-send.yml.
+# Nothing here sends email, and nothing here holds Port credentials.
 
 on:
   workflow_call:
@@ -40,9 +40,13 @@ on:
         type: string
         required: true
       service:
-        description: Port service entity identifier the announce_release approval run targets.
+        description: Unused since the webhook fixes the service; kept so existing callers stay valid. Remove at the next major.
         type: string
-        required: true
+        default: ''
+      release_request_url:
+        description: This app's Port release-request webhook URL (repo variable RELEASE_REQUEST_WEBHOOK_URL).
+        type: string
+        default: ''
       version:
         description: Version override. Blank = newest tag matching tag_prefix.
         type: string
@@ -75,9 +79,12 @@ on:
       BWS_TOKEN_BUILD:
         description: Bitwarden machine token that can read the release-key secret.
         required: true
+      RELEASE_REQUEST_WEBHOOK_SECRET:
+        description: HMAC secret of this app's release-request webhook.
+        required: false
       BWS_TOKEN_PLATFORM:
-        description: Bitwarden machine token that can read the Port API credential pair.
-        required: true
+        description: Unused (Port credentials are no longer read here); kept so existing callers stay valid. Remove at the next major.
+        required: false
 
 permissions:
   contents: read
@@ -223,80 +230,41 @@ jobs:
           release_api_key: ${{ env.COREYALAN_RELEASE_API_KEY }}
           github_token: ${{ github.token }}
 
-      # Open the approval run AS platform-admin@ — the promotion-gate
-      # pattern. An org token is required for run_as. The ids are the
-      # "Port Actions" project's copy of the Port credential pair, so the
-      # BWS_TOKEN_PLATFORM machine account reads ONLY that tiny project —
-      # never Platform Infrastructure.
-      - name: Load Port API creds from Bitwarden
-        # No draft (already announced, or nothing reader-facing): nothing to
-        # approve, so nothing is ever sent.
-        if: steps.draft.outputs.announcement_id != ''
-        uses: bitwarden/sm-action@1238aae8fc64b212641190a9227c8a734ab1a793 # v3.0.1
-        with:
-          access_token: ${{ secrets.BWS_TOKEN_PLATFORM }}
-          secrets: |
-            d8bd8a0f-0853-4434-837b-b4a3002a4ed4 > PORT_CLIENT_ID
-            0ab68808-64c7-403e-a1e6-b4a3002a5166 > PORT_CLIENT_SECRET
-
-      - name: Open Port approval run (run_as platform-admin@)
+      # One request per announcement: a second build of the same draft (a
+      # double promote) only updates the pending request, and a rebuild after
+      # a rejection files it again, which re-opens it (platform-infra
+      # release_request_wf). Body shape is the generic release request.
+      - name: File the release request
+        # No draft (already announced, or nothing reader-facing): nothing to ask.
         if: steps.draft.outputs.announcement_id != ''
         env:
+          WEBHOOK_SECRET: ${{ secrets.RELEASE_REQUEST_WEBHOOK_SECRET }}
+          WEBHOOK_URL: ${{ inputs.release_request_url }}
           ANNOUNCEMENT_ID: ${{ steps.draft.outputs.announcement_id }}
           VERSION: ${{ steps.draft.outputs.announcement_version }}
           RELEASE_RANGE: ${{ steps.draft.outputs.release_range }}
-          SERVICE: ${{ inputs.service }}
-          RUN_AS: platform-admin@coreyalan.com
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          PTOK=$(curl -sS -X POST https://api.port.io/v1/auth/access_token \
-            -H 'Content-Type: application/json' \
-            -d "$(jq -n --arg id "$PORT_CLIENT_ID" --arg s "$PORT_CLIENT_SECRET" '{clientId:$id, clientSecret:$s}')" | jq -r .accessToken)
-          if [ -z "$PTOK" ] || [ "$PTOK" = "null" ]; then echo "::error::Port auth failed"; exit 1; fi
-
-          # One approval run per announcement.
-          #
-          # Anything that promotes twice announces twice: the automation fires
-          # per promote_to_production run, and two runs for one deploy needs
-          # only a double-submit in the Port UI (jlshaw-link 0.13.4, 30s apart).
-          # The draft step upserts by version, so both dispatches reach here
-          # holding the SAME announcement_id — and each opened its own approval
-          # run, so one release asked for two approvals and sent two notifications.
-          #
-          # Only WAITING_FOR_APPROVAL / IN_PROGRESS / SUCCESS suppress. A run
-          # that was declined or whose send failed MUST stay reopenable, or
-          # rejecting one bad draft would strand that version permanently.
-          #
-          # FAIL-OPEN by design: on any lookup error we fall through and POST.
-          # This is noise control, not a safety control — the send endpoint is
-          # idempotent on SENT rows (sendV1 returns alreadySent instead of
-          # mailing again), so a surplus approval costs a prompt, not an email.
-          # Stranding a real announcement on a transient Port blip is worse.
-          EXISTING=$(curl -sS -f --max-time 30 \
-            "https://api.port.io/v1/actions/runs?limit=100" \
-            -H "Authorization: Bearer $PTOK" \
-            | jq -r --arg aid "$ANNOUNCEMENT_ID" '
-                [ (.runs // [])[]
-                  | select((.properties.announcement_id // "") == $aid)
-                  | select(.status as $s
-                      | ["WAITING_FOR_APPROVAL","IN_PROGRESS","SUCCESS"] | index($s)) ]
-                | .[0].id // empty' || true)
-          if [ -n "${EXISTING:-}" ]; then
-            echo "Announcement ${ANNOUNCEMENT_ID} (v${VERSION}) already has approval run ${EXISTING} — not opening a second."
-            exit 0
+          if [ -z "$WEBHOOK_SECRET" ] || [ -z "$WEBHOOK_URL" ]; then
+            echo "::error::Set the RELEASE_REQUEST_WEBHOOK_SECRET secret and pass release_request_url (the RELEASE_REQUEST_WEBHOOK_URL variable)."
+            exit 1
           fi
-
-          # release_range is what the approver reads on the card: which
-          # releases and packages this one email covers.
-          BODY=$(jq -n --arg e "$SERVICE" --arg aid "$ANNOUNCEMENT_ID" --arg v "$VERSION" --arg r "$RELEASE_RANGE" \
-            '{entity:$e, properties:{announcement_id:$aid, version:$v, release_range:($r[:1000])}}')
-          HTTP=$(curl -sS -o /tmp/resp.json -w '%{http_code}' -X POST \
-            "https://api.port.io/v1/actions/announce_release/runs?run_as=${RUN_AS}" \
-            -H "Authorization: Bearer $PTOK" \
-            -H 'Content-Type: application/json' \
-            -d "$BODY")
-          echo "Port responded $HTTP"; cat /tmp/resp.json || true
+          # Port accepts (2xx) before its filter runs, so a request the filter
+          # drops would vanish silently. Fail here on what the filter rejects.
+          if ! printf '%s' "$ANNOUNCEMENT_ID" | grep -qxE '[0-9a-f-]{36}'; then
+            echo "::error::announcement id '$ANNOUNCEMENT_ID' is not a lowercase uuid; Port's release-request filter would drop it."
+            exit 1
+          fi
+          BODY=$(jq -cn --arg aid "$ANNOUNCEMENT_ID" --arg v "$VERSION" \
+            --arg r "$RELEASE_RANGE" --arg u "$RUN_URL" \
+            '{request_id: $aid, kind: "announce", ref: $aid, version: $v, detail: $r[:1000], run_url: $u}')
+          export BODY
+          SIG=$(python3 -I -c 'import hashlib,hmac,os; print(hmac.new(os.environ["WEBHOOK_SECRET"].encode(), os.environ["BODY"].encode(), hashlib.sha256).hexdigest())')
+          HTTP=$(curl -sS -o /tmp/resp.json -w '%{http_code}' --retry 3 --retry-all-errors --max-time 30 \
+            -X POST "$WEBHOOK_URL" -H 'Content-Type: application/json' \
+            -H "x-signature-256: sha256=$SIG" --data-binary "$BODY")
           case "$HTTP" in
-            2*) echo "Announce-release run opened for $VERSION — awaiting human approval in Port." ;;
-            *)  echo "::error::Port run creation failed (HTTP $HTTP)"; exit 1 ;;
+            2*) echo "Release request for $VERSION (announcement $ANNOUNCEMENT_ID) received by Port; the approval card appears in Port's release_request_wf." ;;
+            *)  echo "::error::Port webhook refused the request (HTTP $HTTP)"; cat /tmp/resp.json || true; exit 1 ;;
           esac

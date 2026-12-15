@@ -243,6 +243,34 @@ env:
   MIGRATE_IMAGE: ${{ inputs.migration_ar_repository != '' && format('{0}/{1}/{2}', inputs.registry, inputs.gcp_project_id, inputs.migration_ar_repository) || '' }}
 
 jobs:
+  # Builds here ship to production or a store, so they run only from the
+  # default branch or a tag whose commit is on it: never from another branch
+  # or from a tag on a commit that never merged.
+  ref-guard:
+    name: Runs from the default branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check the ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          BASE: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = branch ]; then
+            [ "$GITHUB_REF_NAME" = "$BASE" ] && exit 0
+            echo "::error::Runs only from $BASE or a release tag cut from it, not branch $GITHUB_REF_NAME."
+            exit 1
+          fi
+          status=$(gh api "repos/$REPO/compare/$SHA...$BASE" --jq .status)
+          if [ "$status" != identical ] && [ "$status" != ahead ]; then
+            echo "::error::Tag $GITHUB_REF_NAME points at $SHA, which is not on $BASE (compare: $status). Cut release tags from $BASE."
+            exit 1
+          fi
+
   # ===========================================================================
   # Test & Lint
   # ===========================================================================
@@ -250,6 +278,7 @@ jobs:
     name: Test & Quality
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    needs: ref-guard
     if: >-
       (inputs.enable_test || inputs.enable_lint) &&
       (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/'))
@@ -446,6 +475,7 @@ jobs:
     name: Security Scan
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    needs: ref-guard
     if: inputs.enable_security_scan && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/'))
     permissions:
       actions: read
@@ -553,9 +583,9 @@ jobs:
   build:
     name: Build
     runs-on: ubuntu-latest
-    needs: [test, security]
+    needs: [ref-guard, test, security]
     # security fails on a fixable CRITICAL, gating the push; skipped still proceeds.
-    if: always() && needs.test.result != 'failure' && needs.security.result != 'failure' && inputs.build_mode == 'prebuilt'
+    if: always() && needs.ref-guard.result == 'success' && needs.test.result != 'failure' && needs.security.result != 'failure' && inputs.build_mode == 'prebuilt'
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -769,11 +799,11 @@ jobs:
     # `*-migrate` digest synchronously when the app push event arrives;
     # ordering it the other way leaves a sub-minute window where the HEAD
     # 404s and the migrate digest never makes it into values.yaml.
-    needs: [build, migration]
+    needs: [ref-guard, build, migration]
     # Require build success before pushing the app image (clean skip on a
     # gate-block); the dockerfile-mode branch keeps that mode's legitimate skip.
     if: >-
-      always() &&
+      always() && needs.ref-guard.result == 'success' &&
       (needs.build.result == 'success' ||
        (inputs.build_mode == 'dockerfile' && needs.build.result == 'skipped')) &&
       needs.migration.result != 'failure'
@@ -890,7 +920,7 @@ jobs:
   migration:
     name: Migration Image
     runs-on: ubuntu-latest
-    needs: build
+    needs: [ref-guard, build]
     # `always()` is required: without it, a skipped upstream (e.g. `test` when
     # a caller sets enable_test: false) implicitly skips this job even though
     # `build` itself succeeded — which silently drops the migrate image, leaving
@@ -898,7 +928,7 @@ jobs:
     # and `build` already guard with always(); this job must match. The explicit
     # result checks below still require a real build success before pushing.
     if: >-
-      always() &&
+      always() && needs.ref-guard.result == 'success' &&
       inputs.build_migration_image && inputs.migration_ar_repository != '' &&
       (needs.build.result == 'success' ||
        (inputs.build_mode == 'dockerfile' && needs.build.result == 'skipped'))

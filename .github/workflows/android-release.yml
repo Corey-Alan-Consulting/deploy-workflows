@@ -162,7 +162,36 @@ permissions:
   id-token: write # mint the WIF OIDC token for keyless Google auth
 
 jobs:
+  # Builds here ship to production or a store, so they run only from the
+  # default branch or a tag whose commit is on it: never from another branch
+  # or from a tag on a commit that never merged.
+  ref-guard:
+    name: Runs from the default branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check the ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          BASE: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = branch ]; then
+            [ "$GITHUB_REF_NAME" = "$BASE" ] && exit 0
+            echo "::error::Runs only from $BASE or a release tag cut from it, not branch $GITHUB_REF_NAME."
+            exit 1
+          fi
+          status=$(gh api "repos/$REPO/compare/$SHA...$BASE" --jq .status)
+          if [ "$status" != identical ] && [ "$status" != ahead ]; then
+            echo "::error::Tag $GITHUB_REF_NAME points at $SHA, which is not on $BASE (compare: $status). Cut release tags from $BASE."
+            exit 1
+          fi
+
   build-release:
+    needs: ref-guard
     name: Build signed AAB
     runs-on: ${{ inputs.runner }}
     timeout-minutes: ${{ inputs.build-timeout-minutes }}

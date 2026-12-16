@@ -101,8 +101,37 @@ env:
   IMAGE: ${{ inputs.registry }}/${{ inputs.gcp_project_id }}/${{ inputs.ar_repository }}
 
 jobs:
+  # Builds here ship to production or a store, so they run only from the
+  # default branch or a tag whose commit is on it: never from another branch
+  # or from a tag on a commit that never merged.
+  ref-guard:
+    name: Runs from the default branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check the ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          BASE: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = branch ]; then
+            [ "$GITHUB_REF_NAME" = "$BASE" ] && exit 0
+            echo "::error::Runs only from $BASE or a release tag cut from it, not branch $GITHUB_REF_NAME."
+            exit 1
+          fi
+          status=$(gh api "repos/$REPO/compare/$SHA...$BASE" --jq .status)
+          if [ "$status" != identical ] && [ "$status" != ahead ]; then
+            echo "::error::Tag $GITHUB_REF_NAME points at $SHA, which is not on $BASE (compare: $status). Cut release tags from $BASE."
+            exit 1
+          fi
+
   docker:
     name: Build & Push
+    needs: ref-guard
     # Defaults to GitHub-hosted; pass a staging label to build on the homelab.
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 30
@@ -136,7 +165,7 @@ jobs:
           # Pin BuildKit instead of the floating buildx-stable-1 tag so the
           # builder boot is deterministic and not subject to surprise version
           # bumps or Docker Hub tag-resolution flakiness.
-          driver-opts: image=moby/buildkit:v0.35.1
+          driver-opts: image=moby/buildkit:v0.35.2
 
       - name: Determine tags
         id: tags
@@ -235,7 +264,7 @@ jobs:
           severity: CRITICAL,HIGH
 
       - name: Upload SARIF results
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         if: always() && hashFiles('trivy-image-results.sarif') != ''
         with:
           sarif_file: trivy-image-results.sarif

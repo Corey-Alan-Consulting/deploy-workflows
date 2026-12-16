@@ -16,7 +16,7 @@ on:
 
 jobs:
   deploy:
-    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-nextjs.yml@v1
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-nextjs.yml@<release-sha> # v1.x.y
     with:
       app_name: my-app
       gcp_project_id: my-gcp-project
@@ -33,7 +33,7 @@ jobs:
 ```yaml
 jobs:
   deploy:
-    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-nextjs.yml@v1
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-nextjs.yml@<release-sha> # v1.x.y
     with:
       app_name: my-app
       gcp_project_id: my-gcp-project
@@ -60,7 +60,7 @@ on:
 
 jobs:
   deploy:
-    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-generic.yml@v1
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-generic.yml@<release-sha> # v1.x.y
     with:
       app_name: my-service
       gcp_project_id: my-gcp-project
@@ -218,12 +218,10 @@ with every caller's secrets and cloud identity on their next release.
 
 - **Callers:** pin `uses:` to the release commit SHA with a version comment
   (`@<sha> # v1.0.0`). Renovate bumps the pin when a new tag is cut.
-- **Inside this repo:** the reusable workflows reference the composite
-  actions as `$/.github/actions/<name>` (GitHub's self-repository syntax,
-  which resolves to the commit already running, so a caller's SHA pin covers
-  the action too) or, in older workflows, at `@v1` (the major tag is moved
-  atomically at release). Prefer `$/` for new references; actionlint needs a
-  per-file suppression for it in `.github/actionlint.yaml`.
+- **Inside this repo:** reference the composite actions only as
+  `$/.github/actions/<name>`, never by tag. It resolves to the running commit,
+  so a caller's SHA pin covers them too. actionlint needs the suppression in
+  `.github/actionlint.yaml`.
 
 Cutting a release from `main`:
 
@@ -241,7 +239,7 @@ pointing at the last v1 release.
 ```yaml
 jobs:
   deploy:
-    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-nextjs.yml@v1
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-nextjs.yml@<release-sha> # v1.x.y
     with:
       app_name: coreyalan
       gcp_project_id: corey-alan-prod
@@ -264,7 +262,7 @@ jobs:
 ```yaml
 jobs:
   deploy:
-    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-nextjs.yml@v1
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-nextjs.yml@<release-sha> # v1.x.y
     with:
       app_name: dispatchr-web
       gcp_project_id: dispatchr-social
@@ -289,7 +287,7 @@ jobs:
 ```yaml
 jobs:
   deploy:
-    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-nextjs.yml@v1
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-nextjs.yml@<release-sha> # v1.x.y
     with:
       app_name: my-npm-app
       gcp_project_id: my-project
@@ -309,7 +307,7 @@ jobs:
 ```yaml
 jobs:
   deploy:
-    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-nextjs.yml@v1
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-nextjs.yml@<release-sha> # v1.x.y
     with:
       app_name: my-app
       gcp_project_id: my-project
@@ -328,7 +326,7 @@ jobs:
 ```yaml
 jobs:
   deploy:
-    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-nextjs.yml@v1
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/build-push-nextjs.yml@<release-sha> # v1.x.y
     with:
       app_name: my-app
       gcp_project_id: my-project
@@ -381,7 +379,7 @@ concurrency:
 
 jobs:
   release:
-    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/release.yml@v1
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/release.yml@<release-sha> # v1.x.y
     secrets:
       GITOPS_APP_ID: ${{ secrets.GITOPS_APP_ID }}
       GITOPS_APP_PRIVATE_KEY: ${{ secrets.GITOPS_APP_PRIVATE_KEY }}
@@ -452,10 +450,10 @@ service account, App Store Connect key). The actions carry only the shared
   with:
     workload_identity_provider: ${{ inputs.wif_provider }}
     service_account: ${{ inputs.wif_sa }}
-- uses: Corey-Alan-Consulting/deploy-workflows/.github/actions/verify-aab-alignment@v1
+- uses: Corey-Alan-Consulting/deploy-workflows/.github/actions/verify-aab-alignment@<release-sha> # v1.x.y
   with:
     bundle: android/app/build/outputs/bundle/release/app-release.aab
-- uses: Corey-Alan-Consulting/deploy-workflows/.github/actions/play-publish@v1
+- uses: Corey-Alan-Consulting/deploy-workflows/.github/actions/play-publish@<release-sha> # v1.x.y
   with:
     mode: upload
     package: com.example.app
@@ -465,7 +463,7 @@ service account, App Store Connect key). The actions carry only the shared
 
 ```yaml
 # Desktop: after electron-builder --mac/--win --publish never
-- uses: Corey-Alan-Consulting/deploy-workflows/.github/actions/publish-desktop-feed@v1
+- uses: Corey-Alan-Consulting/deploy-workflows/.github/actions/publish-desktop-feed@<release-sha> # v1.x.y
   with:
     platform: mac              # or win
     bucket: example-updates
@@ -504,7 +502,7 @@ on:
 
 jobs:
   macos:
-    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/desktop-release-macos.yml@v1
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/desktop-release-macos.yml@<release-sha> # v1.x.y
     with:
       turbo-team: myapp
       turbo-api: ${{ vars.TURBO_API }}
@@ -570,7 +568,7 @@ on:
 
 jobs:
   android:
-    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/android-release.yml@v1
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/android-release.yml@<release-sha> # v1.x.y
     with:
       package-name: com.example.app
       gcp-project: example-app
@@ -615,10 +613,12 @@ release with the debug key.
 
 **Signing-key gate.** Two optional inputs harden the signing step:
 
-- `signing-environment` runs the build job in a GitHub Environment of the
-  caller repo, so its protection rules gate the signing key. Store
-  `BWS_TOKEN_SIGNING` as a secret of that environment and pass it by name, as
-  below: the called job sets the environment and resolves its value.
+- `signing-environment` (also on `desktop-release-*`, `ios-submit`,
+  `promote-desktop`, `extension-release`) runs the signing job in that
+  caller-repo Environment and fails if `BWS_TOKEN_SIGNING`, a secret of it, is
+  missing. Org standard (ADR-0025): reviewer required, admin bypass off, `main`
+  plus release tags only; a desktop build's environment also holds the Turbo
+  secrets.
 - `expected-cert-sha256` pins the signing certificate's SHA-256 (hex; colons
   and case are ignored). The AAB's certificates (`keytool -printcert -jarfile`)
   and, when `apk-path` is set, the APK's signers (`apksigner verify
@@ -658,7 +658,7 @@ on:
 
 jobs:
   submit:
-    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/ios-submit.yml@v1
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/ios-submit.yml@<release-sha> # v1.x.y
     with:
       app-id: '6757610356'
       version: ${{ inputs.version }}
@@ -726,7 +726,7 @@ refused.
 # dispatched by the Port promote_desktop_release action, after approval
 jobs:
   promote:
-    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/promote-desktop.yml@v1
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/promote-desktop.yml@<release-sha> # v1.x.y
     with:
       version: ${{ inputs.version }}
       staging-percentage: ${{ inputs.staging_percentage }}
@@ -741,22 +741,17 @@ jobs:
       bws-token-signing: ${{ secrets.BWS_TOKEN_SIGNING }}
 ```
 
-## Reusable Workflows — extension release & store-state sync
+## Reusable Workflows — extension release
 
 `extension-release.yml` builds, signs a Verified CRX, and publishes a Chrome
 extension to the Web Store (keyless WIF; CRX signing key from Bitwarden). Firefox
 (AMO) is not covered — no reusable AMO publish exists to generalize yet.
 
-`sync-store-state.yml` (read-only, scheduled by the caller) polls live Google Play
-+ App Store Connect release state and upserts one Port `mobileRelease` entity per
-`(service, platform, track)`, so the catalog reflects what is actually live — the
-read path that lets a submitted iOS version flip to "live" once Apple approves. Its
-`apps-json` input is a JSON array of `{service, android_package?, android_tracks?,
-ios_app_id?}` entries, so one workflow covers every app.
+Chrome `signing-secret-ids` NAME: `CHROME_CRX_SIGNING_KEY_B64`.
 
-`signing-secret-ids` NAMEs: Chrome → `CHROME_CRX_SIGNING_KEY_B64`; store-sync →
-`ASC_SUBMIT_ISSUER_ID` / `ASC_SUBMIT_KEY_ID` / `ASC_SUBMIT_PRIVATE_KEY_B64` (+ Port
-creds `PORT_CLIENT_ID` / `PORT_CLIENT_SECRET` via `port-secret-ids`).
+The store-state sync (Play + App Store → Port `mobileRelease`) is a platform job
+in platform-infra with read-only store identities (ADR-0025 section 7), not a
+reusable workflow.
 
 ## Reusable Workflows — release announcements
 
@@ -783,15 +778,14 @@ brand repo:
   (`health_mode: version | status | skip`), drafts the
   announcement via a keyless federated Anthropic editorial pass, upserts the
   draft on the coreyalan platform (the brand's `sk_live_*` release key
-  selects the tenant), and opens the `announce_release` Port approval run as
-  platform-admin@ with the range on the card (`release_range`; SoD: the
-  approver cannot be the executor). Duplicate
-  protection: only one approval run opens per announcement, and a build that
+  selects the tenant), and files an `announce` release request through the
+  app's own signed Port webhook (ADR-0025 section 5), with the range on the
+  approval card. One request per announcement per build run; a build that
   arrives after the send exits cleanly on `ALREADY_SENT`.
-- **`release-announce-send.yml` (send)** — dispatched by Port when a human
-  approves the `announce_release` run; actor-locked to the Port GitHub App.
-  POSTs the idempotent send (`Idempotency-Key` = the Port run id). Nothing
-  sends at tag time, ever.
+- **`release-announce-send.yml` (send)** — dispatched by Port's
+  `release_request_wf` when a human approves the request; actor-locked to the
+  Port GitHub App. POSTs the idempotent send (`Idempotency-Key` = the request
+  id). Nothing sends at tag time, ever.
 
 **Pinning:** callers pin these two workflows to a release commit SHA like
 every other workflow in this repo. The Anthropic federation rule matches
@@ -802,8 +796,11 @@ exchange. (Historical note: the rule originally exact-matched
 broke announcements twice when hardening sweeps pinned them — see issue #76.)
 
 Per-brand wiring: a `sk_live_*` release key in Bitwarden
-(`release_key_secret_id`), `BWS_TOKEN_BUILD` + `BWS_TOKEN_PLATFORM`, and the
-brand's announce automation in `platform-infra`.
+(`release_key_secret_id`), `BWS_TOKEN_BUILD`, the app's
+`RELEASE_REQUEST_WEBHOOK_SECRET` secret and `RELEASE_REQUEST_WEBHOOK_URL`
+variable (passed as `release_request_url`), and the brand's enrolment in
+`platform-infra` (announce automation and release requests). No Port
+credentials.
 
 ## Reusable Workflow — app-pr-checks.yml
 

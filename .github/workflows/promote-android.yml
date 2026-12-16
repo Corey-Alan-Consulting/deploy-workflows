@@ -89,7 +89,7 @@ jobs:
           service_account: ${{ inputs.wif-service-account }}
 
       - name: Promote closed track → production
-        uses: Corey-Alan-Consulting/deploy-workflows/.github/actions/play-publish@v1
+        uses: $/.github/actions/play-publish
         with:
           mode: promote
           package: ${{ inputs.package-name }}

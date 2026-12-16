@@ -30,6 +30,20 @@ jobs:
       # the wrapper word-splits on spaces and the regex loses its tail.
       - uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2.3.0
 
+      # The org requires every action at a full commit SHA. Callers pin this
+      # repo's workflows by SHA, so a tag here (including on this repo's own
+      # actions, which must use `$/`) breaks every caller's release. Blocking
+      # twin of zizmor's advisory unpinned-uses audit.
+      - name: Every uses is a full SHA, $/, ./ or docker://
+        run: |
+          bad=$(grep -rnE '^[[:space:]]*-?[[:space:]]*uses:' .github/workflows .github/actions \
+            | grep -vE "uses:[[:space:]]*['\"]?(\\\$/|\./|docker://|[^@[:space:]]+@[0-9a-f]{40}([[:space:]'\"#]|$))" || true)
+          if [ -n "$bad" ]; then
+            echo "::error::uses: must be a full commit SHA, \$/, ./ or docker://"
+            echo "$bad"
+            exit 1
+          fi
+
   zizmor:
     name: zizmor
     runs-on: ubuntu-latest

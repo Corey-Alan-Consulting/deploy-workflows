@@ -1031,7 +1031,7 @@ jobs:
     name: Collect scan targets
     runs-on: ubuntu-latest
     needs: [docker, migration]
-    if: always() && needs.docker.result == 'success' && inputs.enable_security_scan
+    if: always() && needs.docker.result == 'success' && needs.migration.result != 'failure' && inputs.enable_security_scan
     timeout-minutes: 5
     permissions:
       contents: read
@@ -1083,9 +1083,10 @@ jobs:
     name: Scan ${{ matrix.target.name }} image
     runs-on: ubuntu-latest
     needs: scan-matrix
-    # An empty matrix vector is a hard Actions error rather than a skip, so guard
-    # the job on there being at least one target.
-    if: needs.scan-matrix.outputs.targets != '[]'
+    # always(): an implicit success() is false when any ancestor was skipped
+    # (`test` under enable_test: false). scan-matrix fails rather than emit an
+    # empty target list.
+    if: always() && needs.scan-matrix.result == 'success'
     timeout-minutes: 15
     strategy:
       # Every target reports independently: a dirty app image must not cancel

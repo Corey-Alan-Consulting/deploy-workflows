@@ -847,9 +847,14 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           # Pin BuildKit instead of the floating buildx-stable-1 tag so the
-          # builder boot is deterministic and not subject to surprise version
-          # bumps or Docker Hub tag-resolution flakiness.
-          driver-opts: image=moby/buildkit:v0.35.2
+          # builder boot is deterministic, and pull it and the Dockerfiles'
+          # Docker Hub images through Google's mirror.gcr.io cache: Hub
+          # rate-limits hosted runners' anonymous pulls. Only the FROM pulls
+          # fall back to Hub; the builder image must be in the cache.
+          driver-opts: image=mirror.gcr.io/moby/buildkit:v0.35.2
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
 
       - name: Determine tags
         id: tags
@@ -966,9 +971,14 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           # Pin BuildKit instead of the floating buildx-stable-1 tag so the
-          # builder boot is deterministic and not subject to surprise version
-          # bumps or Docker Hub tag-resolution flakiness.
-          driver-opts: image=moby/buildkit:v0.35.2
+          # builder boot is deterministic, and pull it and the Dockerfiles'
+          # Docker Hub images through Google's mirror.gcr.io cache: Hub
+          # rate-limits hosted runners' anonymous pulls. Only the FROM pulls
+          # fall back to Hub; the builder image must be in the cache.
+          driver-opts: image=mirror.gcr.io/moby/buildkit:v0.35.2
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
 
       - name: Determine tags
         id: tags

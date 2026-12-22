@@ -205,8 +205,10 @@ Same as Next.js workflow: `app_name`, `gcp_project_id`, `gcp_project_number`, `a
 
 | Trigger | Image Tags | Behavior |
 |---------|-----------|----------|
-| Push to `main` | `{sha}`, `latest` | Continuous deployment |
-| Tag `v1.2.3` | `{sha}`, `latest`, `v1.2.3` | Versioned release |
+| Push to `main` or manual run | `{sha}` | Build only |
+| Release tag (`v1.2.3` or `<pkg>@1.2.3`) | `{sha}`, `v1.2.3` | Versioned release |
+
+No `latest` tag is pushed: Kyverno blocks it, and it would prevent immutable tags in Artifact Registry.
 
 Rollback: update the Helm values in platform-infra to a previous image digest.
 

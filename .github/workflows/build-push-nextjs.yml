@@ -864,7 +864,6 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           TAGS="${IMAGE}:${SHA}"
-          TAGS="${TAGS},${IMAGE}:latest"
 
           # Add version tag if this is a tag push. Normalize the source-repo
           # tag to a clean v<semver> shape so the image tag is OCI-valid and
@@ -988,7 +987,6 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           TAGS="${MIGRATE_IMAGE}:${SHA}"
-          TAGS="${TAGS},${MIGRATE_IMAGE}:latest"
 
           # Mirror the web-image normalization above so the migrate image
           # carries the same v<semver> tag the web image does.
@@ -1274,7 +1272,7 @@ jobs:
         # Age-based retention that preserves the rollback story: releases carry a
         # v<semver> tag (see the tags step) and are NEVER deleted, so a
         # digest-repoint rollback to any past release always resolves. Everything
-        # else (per-commit :<sha> / :latest builds) is pruned once it's both
+        # else (per-commit :<sha> builds) is pruned once it's both
         # outside the newest-N floor AND older than the retention window.
         env:
           IMAGE_PATH: "${{ inputs.registry }}/${{ inputs.gcp_project_id }}/${{ inputs.ar_repository }}"

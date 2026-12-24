@@ -1,0 +1,29 @@
+name: Find mobile binary
+description: Fail unless a directory holds exactly one .aab, .apk or .ipa, and output its path.
+
+inputs:
+  directory:
+    description: 'Directory to search'
+    required: true
+
+outputs:
+  path:
+    description: 'Path of the binary'
+    value: ${{ steps.find.outputs.path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Find the binary
+      id: find
+      shell: bash
+      env:
+        DIRECTORY: ${{ inputs.directory }}
+      run: |
+        set -euo pipefail
+        mapfile -t found < <(find "$DIRECTORY" -type f \( -name '*.aab' -o -name '*.apk' -o -name '*.ipa' \))
+        if [ "${#found[@]}" -ne 1 ]; then
+          echo "::error::Expected exactly one .aab, .apk or .ipa in $DIRECTORY, found ${#found[@]}"
+          exit 1
+        fi
+        echo "path=${found[0]}" >> "$GITHUB_OUTPUT"

@@ -1,0 +1,149 @@
+# Reusable MobSF static scan of a mobile binary and Trivy scan of its SBOMs, as parallel jobs.
+# Usage: README "Reusable Workflows — mobile supply chain".
+
+name: Mobile scan
+
+on:
+  workflow_call:
+    inputs:
+      binary-artifact:
+        description: 'Name of a workflow artifact in this run holding exactly one .aab, .apk or .ipa'
+        required: true
+        type: string
+      sbom-artifacts:
+        description: 'Glob of workflow artifact names holding *.cdx.json SBOMs to scan, e.g. "*sbom*". Empty = no SBOM scan.'
+        required: false
+        type: string
+        default: ''
+      fail-on-high:
+        description: 'Also fail on fixable HIGH vulnerabilities and on MobSF high-severity findings (a fixable CRITICAL always fails)'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  mobsf:
+    name: MobSF static scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # A predictable key is fine: the service is reachable only from this runner and dies with the job.
+      MOBSF_API_KEY: mobsf-${{ github.run_id }}-${{ github.run_attempt }}
+    services:
+      mobsf:
+        image: ghcr.io/corey-alan-consulting/mirror/mobsf:v4.7.1@sha256:1b45341273da0e3e520a979903b5c75a5814d165e31e3093fe20540ae70dec96
+        ports:
+          - 8000:8000
+        env:
+          MOBSF_API_KEY: mobsf-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Download the binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.binary-artifact }}
+          path: binary
+
+      - name: Find the binary
+        id: binary
+        uses: $/.github/actions/find-mobile-binary
+        with:
+          directory: binary
+
+      - name: MobSF static scan
+        uses: $/.github/actions/mobsf-scan
+        with:
+          binary: ${{ steps.binary.outputs.path }}
+          report-directory: reports
+          fail-on-high: ${{ inputs.fail-on-high }}
+
+      - name: Upload the MobSF reports
+        if: ${{ always() && hashFiles('reports/*') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mobile-scan-mobsf
+          path: reports
+          retention-days: 90
+
+  dependencies:
+    name: SBOM vulnerability scan
+    if: ${{ inputs.sbom-artifacts != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Sparse: only .trivyignore.yaml, whose entries conformance.yml requires to carry a statement and expiry.
+      - name: Checkout the Trivy ignore file
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .trivyignore.yaml
+          sparse-checkout-cone-mode: false
+
+      - name: Download the SBOMs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ${{ inputs.sbom-artifacts }}
+          path: sbom
+          merge-multiple: true
+
+      - name: Set up Trivy
+        uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
+        with:
+          version: v0.70.0
+
+      - name: Scan the SBOMs
+        shell: bash
+        env:
+          SEVERITY: ${{ inputs.fail-on-high && 'CRITICAL,HIGH' || 'CRITICAL' }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for other in sbom/*; do
+            [[ "$other" == *.cdx.json ]] || echo "::warning::$other is not a *.cdx.json SBOM and is not scanned"
+          done
+          sboms=(sbom/*.cdx.json)
+          if [ "${#sboms[@]}" -eq 0 ]; then
+            echo "::error::No *.cdx.json SBOM in the artifacts matching the sbom-artifacts glob"
+            exit 1
+          fi
+          ignore=()
+          [ ! -f .trivyignore.yaml ] || ignore=(--ignorefile .trivyignore.yaml)
+          mkdir -p reports
+          status=0
+          for sbom in "${sboms[@]}"; do
+            report="reports/$(basename "$sbom" .cdx.json)-vulns.json"
+            # Exit 2 means findings; any other non-zero exit is Trivy failing.
+            code=0
+            trivy sbom --severity "$SEVERITY" --ignore-unfixed --list-all-pkgs "${ignore[@]}" \
+              --exit-code 2 --format json --output "$report" "$sbom" || code=$?
+            if [ "$code" -ne 0 ] && [ "$code" -ne 2 ]; then
+              echo "::error::Trivy failed on $sbom (exit $code)"
+              status=1
+              continue
+            fi
+            components=$(jq '.components // [] | length' "$sbom")
+            packages=$(jq '[.Results[]?.Packages // [] | length] | add // 0' "$report")
+            echo "$sbom: Trivy matched $packages packages from $components components" | tee -a "$GITHUB_STEP_SUMMARY"
+            if [ "$packages" -eq 0 ]; then
+              echo "::error::Trivy recognised no packages in $sbom, so nothing in it was checked"
+              status=1
+            fi
+            echo "::group::$sbom"
+            trivy convert --format table "$report"
+            echo "::endgroup::"
+            if [ "$code" -eq 2 ]; then
+              echo "::error::Fixable $SEVERITY vulnerabilities in $sbom; see the table above"
+              status=1
+            fi
+          done
+          exit "$status"
+
+      - name: Upload the vulnerability reports
+        if: ${{ always() && hashFiles('reports/*') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mobile-scan-vulns
+          path: reports
+          retention-days: 90

@@ -1,0 +1,28 @@
+// Applies the CycloneDX plugin without editing the app's build files.
+import org.cyclonedx.gradle.CyclonedxDirectTask
+import org.cyclonedx.gradle.CyclonedxPlugin
+
+initscript {
+    repositories {
+        gradlePluginPortal()
+    }
+    dependencies {
+        classpath 'org.cyclonedx.bom:org.cyclonedx.bom.gradle.plugin:3.6.1'
+    }
+}
+
+rootProject {
+    apply plugin: CyclonedxPlugin
+    def configs = System.getenv('SBOM_CONFIGS').split(',')*.trim().findAll { it }
+    allprojects {
+        tasks.withType(CyclonedxDirectTask).configureEach {
+            includeConfigs = configs
+            skipConfigs = ['(?i).*test.*']
+        }
+    }
+    tasks.named('cyclonedxBom') {
+        projectType = 'application'
+        jsonOutput = file(System.getenv('SBOM_OUTPUT'))
+        xmlOutput.convention(null)
+    }
+}

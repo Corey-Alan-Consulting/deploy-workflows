@@ -1,0 +1,28 @@
+name: Check bundle markers
+description: >
+  Fail when a regex matches inside named entries of a zip archive (an .aab,
+  .apk or .ipa), e.g. a test-only build flag in the JS bundle or manifest.
+  Every entry pattern must match at least one file, so a renamed bundle
+  cannot pass unchecked.
+
+inputs:
+  archive:
+    description: 'Path to the .aab, .apk or .ipa'
+    required: true
+  entries:
+    description: 'Archive entry globs to search, one per line (fnmatch, e.g. Payload/*.app/main.jsbundle)'
+    required: true
+  pattern:
+    description: 'Python regex searched in each entry as Latin-1 and UTF-16LE text; a match fails the step. Use bare string literals: manifests and Hermes bundles are binary, so XML-shaped patterns never match.'
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Check bundle markers
+      shell: bash
+      env:
+        ARCHIVE: ${{ inputs.archive }}
+        ENTRIES: ${{ inputs.entries }}
+        PATTERN: ${{ inputs.pattern }}
+      run: python3 "$GITHUB_ACTION_PATH/check_markers.py"

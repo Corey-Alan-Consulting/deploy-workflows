@@ -1,0 +1,116 @@
+# Reusable SLSA provenance and SBOM attestations for a mobile binary built in the same run.
+# Separate from android-release.yml so its callers need not grant attestations: write.
+# Usage: README "Reusable Workflows — mobile supply chain".
+
+name: Mobile attest
+
+on:
+  workflow_call:
+    inputs:
+      binary-artifact:
+        description: 'Name of a workflow artifact in this run holding exactly one .aab, .apk or .ipa to attest'
+        required: true
+        type: string
+      sbom-artifacts:
+        description: 'Glob of workflow artifact names holding *.cdx.json SBOMs to bind to the binary. Empty = provenance only.'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  provenance:
+    name: Attest build provenance
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # Sigstore signing certificate
+      attestations: write # store the attestation on the repository
+    outputs:
+      sboms: ${{ steps.sboms.outputs.list }}
+    steps:
+      - name: Download the binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.binary-artifact }}
+          path: binary
+
+      - name: Find the binary
+        id: binary
+        uses: $/.github/actions/find-mobile-binary
+        with:
+          directory: binary
+
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ steps.binary.outputs.path }}
+
+      - name: Download the SBOMs
+        if: ${{ inputs.sbom-artifacts != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ${{ inputs.sbom-artifacts }}
+          path: sbom
+          merge-multiple: true
+
+      - name: List the SBOMs
+        id: sboms
+        if: ${{ inputs.sbom-artifacts != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          names=()
+          for sbom in sbom/*; do
+            if [[ "$sbom" == *.cdx.json ]]; then names+=("${sbom#sbom/}"); else echo "::warning::$sbom is not a *.cdx.json SBOM and is not attested"; fi
+          done
+          list=$(jq -cn '$ARGS.positional' --args "${names[@]}")
+          if [ "$list" = '[]' ]; then
+            echo "::error::No *.cdx.json SBOM in the artifacts matching the sbom-artifacts glob"
+            exit 1
+          fi
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+
+  # actions/attest binds one SBOM per call, so each SBOM gets a matrix leg.
+  sbom:
+    name: Attest SBOM ${{ matrix.sbom }}
+    needs: provenance
+    if: ${{ needs.provenance.outputs.sboms != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # Sigstore signing certificate
+      attestations: write # store the attestation on the repository
+    strategy:
+      matrix:
+        sbom: ${{ fromJSON(needs.provenance.outputs.sboms) }}
+    steps:
+      - name: Download the binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.binary-artifact }}
+          path: binary
+
+      - name: Find the binary
+        id: binary
+        uses: $/.github/actions/find-mobile-binary
+        with:
+          directory: binary
+
+      - name: Download the SBOMs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ${{ inputs.sbom-artifacts }}
+          path: sbom
+          merge-multiple: true
+
+      - name: Attest the SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ steps.binary.outputs.path }}
+          sbom-path: sbom/${{ matrix.sbom }}

@@ -707,6 +707,94 @@ skips it).
       npm-token: ${{ secrets.NPM_TOKEN }}
 ```
 
+## Reusable Workflows — mobile supply chain
+
+Five opt-in inputs and workflows give a mobile build an SBOM, signed
+provenance, a binary scan and a test-build check. Callers that use none of
+them see no change.
+
+- `android-release.yml` `sbom: true` writes a CycloneDX SBOM of the Gradle
+  release dependencies (`releaseRuntimeClasspath`, from the CycloneDX Gradle
+  plugin applied by an init script, so the app's build files are untouched)
+  and uploads it as the `app-release-sbom` artifact. It runs in its own job,
+  beside the build, with no signing secrets or WIF token, because the plugin
+  comes from the Gradle Plugin Portal. It is resolved again in that job, not
+  read from the build, so it describes the release dependency graph rather
+  than the exact bytes of the AAB.
+- `android-release.yml` `forbidden-bundle-markers` is a Python regex that must
+  not appear in the AAB's `base/assets/index.android.bundle` or its manifest
+  (`forbidden-bundle-marker-entries` changes the list), and, when `apk-path`
+  is set, the APK's `assets/index.android.bundle` and `AndroidManifest.xml`.
+  Use a bare string literal, for example a flag that only a test build sets:
+  the manifests and Hermes bundles are binary, so XML-shaped patterns never
+  match. The check runs before the upload, and a missing entry fails it.
+- `mobile-sbom.yml` writes one CycloneDX SBOM from the lockfiles at the commit
+  (`pnpm-lock.yaml`, `Podfile.lock`, `Package.resolved`, `gradle.lockfile`)
+  with Trivy on Linux, uploaded as the `<artifact-name>` artifact (default
+  `mobile-sbom`) holding `<artifact-name>.cdx.json`. It covers the JS closure
+  and the iOS build, which Xcode Cloud runs off-workflow, and lists the
+  lockfiles it found in the run summary. With the default `scan-path` of the
+  repo root, the pnpm lockfile is the whole workspace's, so a monorepo SBOM
+  also lists the other apps' packages; a subdirectory without its own
+  lockfile gets no JS packages.
+- `mobile-attest.yml` attests a binary artifact from the same run with SLSA
+  build provenance and binds each SBOM to it (`actions/attest`). It is a
+  separate workflow so that `android-release.yml` callers need not grant
+  `attestations: write`; its own caller grants that and `id-token: write`.
+  Verify the provenance with `gh attestation verify app-release.aab --repo
+  <owner>/<repo>`, and an SBOM by adding `--predicate-type
+  https://cyclonedx.org/bom`.
+- `mobile-scan.yml` runs, in parallel, a MobSF static scan of the binary
+  (MobSF as a service container from the org mirror) and a Trivy scan of the
+  SBOM artifacts. A fixable CRITICAL vulnerability fails it; `fail-on-high:
+  true` also fails on a fixable HIGH and on any MobSF high-severity finding,
+  which otherwise are only listed in the run summary. An SBOM in which Trivy
+  recognises no packages fails, because nothing in it was checked; Trivy has
+  advisory data for npm, Maven and Swift packages but not CocoaPods. The
+  caller's `.trivyignore.yaml` applies. Reports are uploaded as
+  `mobile-scan-mobsf` and `mobile-scan-vulns`.
+
+```yaml
+# .github/workflows/release-android.yml  (in the app repo)
+jobs:
+  android:
+    permissions:
+      contents: read
+      id-token: write
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/android-release.yml@<sha> # v1.x.y
+    with:
+      sbom: true
+      forbidden-bundle-markers: 'STORIES_BUILD|stories-test-key'
+      # …the usual inputs above
+  sbom:
+    permissions:
+      contents: read
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/mobile-sbom.yml@<sha> # v1.x.y
+  attest:
+    needs: [android, sbom]
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/mobile-attest.yml@<sha> # v1.x.y
+    with:
+      binary-artifact: app-release-aab
+      sbom-artifacts: '*sbom*'
+  scan:
+    needs: [android, sbom]
+    permissions:
+      contents: read
+    uses: Corey-Alan-Consulting/deploy-workflows/.github/workflows/mobile-scan.yml@<sha> # v1.x.y
+    with:
+      binary-artifact: app-release-aab
+      sbom-artifacts: '*sbom*'
+      fail-on-high: true
+```
+
+The Play upload to the closed track happens inside `android-release.yml`,
+before `scan` and `attest` run. Gate the production promotion
+(`promote-android.yml`, approved in Port) on both being green for that run.
+
 ## Reusable Workflows — promotion gates
 
 `promote-desktop.yml` and `promote-android.yml` graduate an already-published build

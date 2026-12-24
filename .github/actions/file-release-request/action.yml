@@ -46,7 +46,7 @@ runs:
           echo "::error::Set the RELEASE_REQUEST_WEBHOOK_URL variable and RELEASE_REQUEST_WEBHOOK_SECRET secret (platform-infra scripts/release-request-arm.sh)."
           exit 1
         fi
-        if ! printf '%s' "$REQUEST_ID" | grep -qxE '[A-Za-z0-9._-]{1,80}'; then
+        if ! grep -qxE '[A-Za-z0-9._-]{1,80}' <<<"$REQUEST_ID"; then
           echo "::error::request-id '$REQUEST_ID' must match [A-Za-z0-9._-]{1,80}; Port's filter would drop it."
           exit 1
         fi

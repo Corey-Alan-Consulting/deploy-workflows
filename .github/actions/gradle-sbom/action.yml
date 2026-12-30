@@ -1,0 +1,50 @@
+name: Gradle SBOM
+description: >
+  CycloneDX JSON SBOM of an Android build's resolved dependencies, from the
+  CycloneDX Gradle plugin applied by an init script (no change to the app's
+  build files). Run it in a job without signing secrets: the plugin is
+  fetched from the Gradle Plugin Portal.
+
+inputs:
+  gradle-directory:
+    description: 'Directory holding gradlew, e.g. apps/mobile/android'
+    required: true
+  configurations:
+    description: 'Comma-separated configuration regexes to include (full match)'
+    required: false
+    default: releaseRuntimeClasspath
+  output:
+    description: 'SBOM path to write, absolute or relative to the workspace'
+    required: true
+
+outputs:
+  path:
+    description: 'Absolute path of the written SBOM'
+    value: ${{ steps.sbom.outputs.path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Generate the Gradle SBOM
+      id: sbom
+      shell: bash
+      working-directory: ${{ inputs.gradle-directory }}
+      env:
+        SBOM_CONFIGS: ${{ inputs.configurations }}
+        SBOM_OUTPUT: ${{ inputs.output }}
+      run: |
+        set -euo pipefail
+        if [ -z "${SBOM_CONFIGS// /}" ]; then
+          echo "::error::configurations is empty, which the plugin would read as every configuration"
+          exit 1
+        fi
+        case "$SBOM_OUTPUT" in /*) ;; *) SBOM_OUTPUT="$GITHUB_WORKSPACE/$SBOM_OUTPUT" ;; esac
+        export SBOM_OUTPUT
+        ./gradlew cyclonedxBom --no-daemon --init-script "$GITHUB_ACTION_PATH/sbom.init.gradle"
+        components=$(jq '.components // [] | length' "$SBOM_OUTPUT")
+        if [ "$components" -eq 0 ]; then
+          echo "::error::$SBOM_OUTPUT lists no components; check that '$SBOM_CONFIGS' names a resolvable configuration"
+          exit 1
+        fi
+        echo "Gradle SBOM: $components components in $SBOM_OUTPUT"
+        echo "path=$SBOM_OUTPUT" >> "$GITHUB_OUTPUT"

@@ -316,7 +316,7 @@ jobs:
             if [ "$INDEX" -le "$KEEP" ]; then continue; fi
 
             # 2) Never delete a released image (v<semver> tag) — the rollback target.
-            if printf '%s' "$TAGS" | grep -Eq '(^|;)v?[0-9]+\.[0-9]+\.[0-9]+([-+.][0-9A-Za-z.-]+)?(;|$)'; then
+            if grep -Eq '(^|;)v?[0-9]+\.[0-9]+\.[0-9]+([-+.][0-9A-Za-z.-]+)?(;|$)' <<<"$TAGS"; then
               echo "keep (release): ${DIGEST} [${TAGS}]"
               continue
             fi

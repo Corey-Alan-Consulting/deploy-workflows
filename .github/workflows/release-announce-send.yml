@@ -97,7 +97,7 @@ jobs:
           COREYALAN_API_URL: ${{ inputs.api_url }}
         run: |
           set -euo pipefail
-          if ! printf '%s' "$ANNOUNCEMENT_ID" | grep -qE '^[0-9a-f-]{36}$'; then
+          if ! grep -qE '^[0-9a-f-]{36}$' <<<"$ANNOUNCEMENT_ID"; then
             echo "::error::announcement_id is not a uuid"; exit 1
           fi
           BODY=$(jq -n --arg run "$PORT_RUN_ID" --arg tag "$AUDIENCE_TAG" \

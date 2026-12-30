@@ -82,6 +82,23 @@ on:
         required: false
         type: string
         default: ''
+      forbidden-bundle-markers:
+        description: 'Python regex (a bare string literal, e.g. a test-build flag) that must NOT appear in the AAB''s forbidden-bundle-marker-entries or, when apk-path is set, in the APK''s assets/index.android.bundle and AndroidManifest.xml. Empty = skip the check.'
+        required: false
+        type: string
+        default: ''
+      forbidden-bundle-marker-entries:
+        description: 'AAB entry globs searched for forbidden-bundle-markers, one per line (the APK list is fixed)'
+        required: false
+        type: string
+        default: |
+          base/assets/index.android.bundle
+          base/manifest/AndroidManifest.xml
+      sbom:
+        description: 'Generate a CycloneDX SBOM of the Gradle release dependencies and upload it as the app-release-sbom artifact'
+        required: false
+        type: boolean
+        default: false
       expected-cert-sha256:
         description: 'SHA-256 of the signing certificate (hex, colons and case ignored). When set, the AAB (and the APK, if apk-path is set) must be signed by exactly this certificate. Empty = skip the check.'
         required: false
@@ -189,6 +206,50 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME points at $SHA, which is not on $BASE (compare: $status). Cut release tags from $BASE."
             exit 1
           fi
+
+  # Plugin Portal code runs here, away from the signing environment, signing secrets and WIF token.
+  sbom:
+    needs: ref-guard
+    if: ${{ inputs.sbom }}
+    name: Gradle SBOM
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.build-timeout-minutes }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up the build
+        uses: $/.github/actions/android-build-setup
+        with:
+          app-directory: ${{ inputs.app-directory }}
+          env: ${{ inputs.env }}
+          node-version: ${{ inputs.node-version }}
+          npm-scope: ${{ inputs.npm-scope }}
+          npm-token: ${{ secrets.npm-token }}
+          workspace-build-filter: ${{ inputs.workspace-build-filter }}
+          prebuild-command: ${{ inputs.prebuild-command }}
+          gradle-cache: ${{ inputs.gradle-cache }}
+          java-version: ${{ inputs.java-version }}
+          java-distribution: ${{ inputs.java-distribution }}
+
+      - name: Generate the Gradle SBOM
+        id: sbom
+        uses: $/.github/actions/gradle-sbom
+        with:
+          gradle-directory: ${{ inputs.app-directory }}/android
+          output: ${{ runner.temp }}/sbom/android-gradle.cdx.json
+
+      - name: Upload the SBOM artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-release-sbom
+          path: ${{ steps.sbom.outputs.path }}
+          retention-days: 90
+          if-no-files-found: error
 
   build-release:
     needs: ref-guard
@@ -320,12 +381,31 @@ jobs:
           forbidden-permissions: ${{ inputs.forbidden-manifest-permissions }}
           require-no-backup: ${{ inputs.require-no-backup }}
 
+      - name: Check the AAB for forbidden markers
+        if: ${{ inputs.forbidden-bundle-markers != '' }}
+        uses: $/.github/actions/check-bundle-markers
+        with:
+          archive: ${{ inputs.app-directory }}/${{ inputs.aab-path }}
+          entries: ${{ inputs.forbidden-bundle-marker-entries }}
+          pattern: ${{ inputs.forbidden-bundle-markers }}
+
+      - name: Check the APK for forbidden markers
+        if: ${{ inputs.forbidden-bundle-markers != '' && inputs.apk-path != '' }}
+        uses: $/.github/actions/check-bundle-markers
+        with:
+          archive: ${{ inputs.app-directory }}/${{ inputs.apk-path }}
+          entries: |
+            assets/index.android.bundle
+            AndroidManifest.xml
+          pattern: ${{ inputs.forbidden-bundle-markers }}
+
       - name: Upload AAB artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: app-release-aab
           path: ${{ inputs.app-directory }}/${{ inputs.aab-path }}
           retention-days: 14
+          if-no-files-found: error
 
       # A signed APK for sideloaded devices (a kiosk tablet before an EMM or
       # managed Play is set up).

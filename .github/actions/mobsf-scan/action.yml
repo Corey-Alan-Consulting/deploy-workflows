@@ -1,0 +1,33 @@
+name: MobSF scan
+description: >
+  Upload an .aab, .apk or .ipa to a MobSF server running beside the job (a
+  service container), save the JSON report and scorecard, and optionally fail
+  on high-severity findings. Reads the server's key from MOBSF_API_KEY.
+
+inputs:
+  binary:
+    description: 'Path to the .aab, .apk or .ipa'
+    required: true
+  report-directory:
+    description: 'Where mobsf-report.json and mobsf-scorecard.json are written'
+    required: true
+  fail-on-high:
+    description: 'Fail when the scorecard lists any high-severity finding'
+    required: false
+    default: 'false'
+  url:
+    description: 'MobSF base URL'
+    required: false
+    default: http://127.0.0.1:8000
+
+runs:
+  using: composite
+  steps:
+    - name: Scan with MobSF
+      shell: bash
+      env:
+        BINARY: ${{ inputs.binary }}
+        MOBSF_URL: ${{ inputs.url }}
+        REPORT_DIR: ${{ inputs.report-directory }}
+        FAIL_ON_HIGH: ${{ inputs.fail-on-high }}
+      run: python3 "$GITHUB_ACTION_PATH/mobsf_scan.py"

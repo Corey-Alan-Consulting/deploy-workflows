@@ -169,7 +169,7 @@ jobs:
           set -euo pipefail
           V="${VERSION##*@}"
           V="${V#v}"
-          if ! printf '%s' "$V" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+'; then
+          if ! grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+' <<<"$V"; then
             echo "Refusing to stamp a non-semver version: '$V'"; exit 1
           fi
           sed -i "s/^version: .*/version: '${V}'/" "$SNAP_PATH"

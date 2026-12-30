@@ -114,11 +114,11 @@ jobs:
         run: |
           set -euo pipefail
 
-          if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'; then
+          if ! grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$' <<<"$VERSION"; then
             echo "Invalid version '$VERSION' (want semver, e.g. 2.5.0)"; exit 1
           fi
           PCT="${STAGING_PERCENTAGE:-100}"
-          if ! echo "$PCT" | grep -Eq '^[0-9]+$' || [ "$PCT" -lt 1 ] || [ "$PCT" -gt 100 ]; then
+          if ! grep -Eq '^[0-9]+$' <<<"$PCT" || [ "$PCT" -lt 1 ] || [ "$PCT" -gt 100 ]; then
             echo "Invalid staging-percentage '$PCT' (want 1-100)"; exit 1
           fi
 

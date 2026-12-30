@@ -1,0 +1,66 @@
+# Reusable CycloneDX SBOM from a mobile app's lockfiles at the commit, built on Linux.
+# Usage and inputs: README "Reusable Workflows — mobile supply chain".
+
+name: Mobile SBOM
+
+on:
+  workflow_call:
+    inputs:
+      scan-path:
+        description: 'Directory scanned for lockfiles, relative to the repo root'
+        required: false
+        type: string
+        default: '.'
+      artifact-name:
+        description: 'Workflow artifact the SBOM is uploaded as (holds <artifact-name>.cdx.json)'
+        required: false
+        type: string
+        default: mobile-sbom
+
+permissions:
+  contents: read
+
+jobs:
+  sbom:
+    name: Lockfile SBOM
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Generate the SBOM
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: ${{ inputs.scan-path }}
+          format: cyclonedx
+          output: ${{ inputs.artifact-name }}.cdx.json
+          skip-dirs: '**/node_modules'
+
+      - name: Check the SBOM lists components
+        shell: bash
+        env:
+          SBOM: ${{ inputs.artifact-name }}.cdx.json
+          SCAN_PATH: ${{ inputs.scan-path }}
+        run: |
+          set -euo pipefail
+          echo "Lockfiles under $SCAN_PATH:" | tee -a "$GITHUB_STEP_SUMMARY"
+          find "$SCAN_PATH" -path '*/node_modules' -prune -o -type f \( -name pnpm-lock.yaml -o -name Podfile.lock \
+            -o -name Package.resolved -o -name gradle.lockfile \) -print | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
+          components=$(jq '.components // [] | length' "$SBOM")
+          if [ "$components" -eq 0 ]; then
+            echo "::error::$SBOM lists no components; no lockfile found under the scan path"
+            exit 1
+          fi
+          echo "$SBOM: $components components"
+
+      - name: Upload the SBOM
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ inputs.artifact-name }}.cdx.json
+          retention-days: 90
+          if-no-files-found: error

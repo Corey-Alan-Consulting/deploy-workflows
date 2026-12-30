@@ -769,7 +769,7 @@ jobs:
             if [ -e "$path" ]; then
               dest="staged-output/${path}"
               mkdir -p "$(dirname "$dest")"
-              cp -r "$path" "$dest"
+              cp -R "$path" "$dest"
               echo "Staged: $path -> $dest"
             else
               echo "Warning: $path does not exist, skipping"
@@ -1293,7 +1293,7 @@ jobs:
             if [ "$INDEX" -le "$KEEP" ]; then continue; fi
 
             # 2) Never delete a released image (v<semver> tag) — the rollback target.
-            if printf '%s' "$TAGS" | grep -Eq '(^|;)v?[0-9]+\.[0-9]+\.[0-9]+([-+.][0-9A-Za-z.-]+)?(;|$)'; then
+            if grep -Eq '(^|;)v?[0-9]+\.[0-9]+\.[0-9]+([-+.][0-9A-Za-z.-]+)?(;|$)' <<<"$TAGS"; then
               echo "keep (release): ${DIGEST} [${TAGS}]"
               continue
             fi
